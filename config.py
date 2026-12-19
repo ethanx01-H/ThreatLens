@@ -97,6 +97,14 @@ def _load_dotenv():
 _json_keys = _load_json_keys()
 _dotenv = _load_dotenv()
 
+API_KEY_SETTINGS = {
+    "ipinfo": ("IPInfo", "IPINFO_TOKEN", "ipinfo", "IPINFO_KEY"),
+    "otx": ("AlienVault OTX", "OTX_API_KEY", "otx", "OTX_KEY"),
+    "abuseipdb": ("AbuseIPDB", "ABUSEIPDB_API_KEY", "abuseipdb", "ABUSEIPDB_KEY"),
+    "virustotal": ("VirusTotal", "VIRUSTOTAL_API_KEY", "virustotal", "VIRUSTOTAL_KEY"),
+    "shodan": ("Shodan", "SHODAN_API_KEY", "shodan", "SHODAN_KEY"),
+}
+
 def get_key(env_var: str, json_key: str = None) -> str:
     """Get API key from env var, .env file, or api_keys.json."""
     val = os.environ.get(env_var)
@@ -110,6 +118,53 @@ def get_key(env_var: str, json_key: str = None) -> str:
         if val:
             return val
     return ""
+
+
+def api_key_status() -> dict:
+    """Return key labels and configured state without returning secret values."""
+    return {
+        key: {"label": details[0], "configured": bool(get_key(details[1], details[2]))}
+        for key, details in API_KEY_SETTINGS.items()
+    }
+
+
+def save_api_keys(updates: dict) -> dict:
+    """Persist UI-supplied keys and refresh active source constants."""
+    global _json_keys
+    unknown = set(updates) - set(API_KEY_SETTINGS)
+    if unknown:
+        raise ValueError("Unsupported API key setting")
+
+    APPDATA_DIR.mkdir(parents=True, exist_ok=True)
+    stored = dict(_json_keys)
+    changed = []
+    for key, value in updates.items():
+        if not isinstance(value, str):
+            raise ValueError("API keys must be text")
+        value = value.strip()
+        if len(value) > 2048:
+            raise ValueError("API key is too long")
+        if not value:
+            continue  # Blank fields leave the saved key unchanged.
+        stored[API_KEY_SETTINGS[key][2]] = value
+        changed.append(key)
+
+    if changed:
+        temporary = APPDATA_KEYS_FILE.with_suffix(".json.tmp")
+        temporary.write_text(json.dumps(stored, indent=2), encoding="utf-8")
+        try:
+            os.chmod(temporary, 0o600)
+        except OSError:
+            pass
+        os.replace(temporary, APPDATA_KEYS_FILE)
+        _json_keys = stored
+
+        # The investigation adapters read these config module constants.
+        for key in changed:
+            _label, env_var, json_key, constant = API_KEY_SETTINGS[key]
+            globals()[constant] = stored[json_key]
+
+    return api_key_status()
 
 # ─── API Keys ─────────────────────────────────────────────────────
 ABUSEIPDB_KEY = get_key("ABUSEIPDB_API_KEY", "abuseipdb")

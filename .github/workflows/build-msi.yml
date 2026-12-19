@@ -1,0 +1,73 @@
+name: Build Windows MSI
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  windows-msi:
+    runs-on: windows-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install app and packaging dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pyinstaller
+
+      - name: Package ThreatLens application
+        shell: pwsh
+        run: >-
+          pyinstaller --noconfirm --clean --onedir --windowed
+          --name ThreatLens
+          --collect-all shodan
+          --hidden-import whois
+          --hidden-import dns.resolver
+          --hidden-import dns.reversename
+          desktop_app.py
+
+      - name: Install WiX Toolset
+        run: choco install wixtoolset --yes --no-progress
+
+      - name: Build MSI
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force build | Out-Null
+          $productVersion = "${{ github.ref_name }}".TrimStart('v')
+          if ($productVersion -notmatch '^\d+\.\d+\.\d+(\.\d+)?$') { $productVersion = '1.0.0' }
+          $msiPath = "$PWD\dist\ThreatLens-$productVersion-x64.msi"
+          $wixBin = (Get-ChildItem "${env:ProgramFiles(x86)}\WiX Toolset v3.*\bin\heat.exe" | Select-Object -First 1).DirectoryName
+          if (-not $wixBin) { throw 'WiX Toolset 3 heat.exe was not found.' }
+          & "$wixBin\heat.exe" dir "$PWD\dist\ThreatLens" -cg AppFiles -dr INSTALLFOLDER -gg -scom -sreg -sfrag -srd -out "$PWD\build\HarvestedFiles.wxs"
+          if ($LASTEXITCODE -ne 0) { throw 'WiX heat failed.' }
+          & "$wixBin\candle.exe" -nologo "-dProductVersion=$productVersion" -out "$PWD\build\ThreatLens.wixobj" "$PWD\installer\ThreatLens.wxs"
+          if ($LASTEXITCODE -ne 0) { throw 'WiX candle failed for ThreatLens.wxs.' }
+          & "$wixBin\candle.exe" -nologo -out "$PWD\build\HarvestedFiles.wixobj" "$PWD\build\HarvestedFiles.wxs"
+          if ($LASTEXITCODE -ne 0) { throw 'WiX candle failed for harvested application files.' }
+          & "$wixBin\light.exe" -nologo -ext WixUIExtension -out $msiPath "$PWD\build\ThreatLens.wixobj" "$PWD\build\HarvestedFiles.wixobj"
+          if ($LASTEXITCODE -ne 0) { throw 'WiX light failed.' }
+
+      - name: Upload installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ThreatLens-Windows-MSI
+          path: dist/ThreatLens-*-x64.msi
+          if-no-files-found: error
+
+      - name: Attach MSI to tagged GitHub release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/ThreatLens-*-x64.msi

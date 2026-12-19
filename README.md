@@ -12,7 +12,7 @@
 
 
 <p align="center">
-  A CLI threat intelligence investigation tool for SOC analysts.
+  A standalone desktop and CLI threat intelligence investigation tool for SOC analysts.
 </p>
 
 
@@ -47,6 +47,9 @@ cd ThreatLens
 # Install dependencies
 pip install -r requirements.txt
 
+# Launch the native desktop interface from source
+python3 desktop_app.py
+
 # Investigate a single IP
 python3 rep_tool.py 1.2.3.4
 
@@ -75,6 +78,14 @@ python3 rep_tool.py -w '192.168.1.*' --skip-ports
 ---
 
 ## Features
+
+### Desktop application
+
+Launch `ThreatLens` from the Start Menu after installing the MSI. It opens as a native Windows desktop application and does not start a local web server or browser. The dark operations dashboard uses a resizable workspace, collapses its navigation sidebar in narrower windows, and separates the verdict, response guidance, evidence, source coverage, and indicator profile. Click **Show demo** to preview a clearly labeled fictional result without external lookups. Add or update provider keys with **API key settings**; they are saved under the current user's ThreatLens configuration and applied to later investigations. Stored values are never displayed in the UI. The local JSON key file is not encrypted, so protect the Windows user account and profile. Close the application window to exit.
+
+### Windows MSI
+
+The GitHub Actions workflow at `.github/workflows/build-msi.yml` builds a per-user x64 MSI on Windows. Run it from **Actions → Build Windows MSI → Run workflow** to download the MSI artifact, or push a `v*` tag to build and attach the MSI to a GitHub release. The installer bundles the desktop app and Python dependencies, installs a Start Menu shortcut, and does not require Python or a browser on the target PC. Test the generated MSI in the Windows VM before distributing it.
 
 | Feature | Description |
 |---------|-------------|
@@ -217,6 +228,7 @@ Free-tier sources (IPInfo, OTX) work without keys. For enhanced coverage, set vi
 ```
 ThreatLens/
 ├── rep_tool.py          # CLI entry point & orchestrator
+├── desktop_app.py       # Native Tkinter desktop UI
 ├── config.py            # API keys, constants, risk weights, whitelists
 ├── api_sources.py       # 7 OSINT API integrations with retry logic
 ├── dns_recon.py         # DNS, WHOIS, port scan, HTTP probe, TLS
@@ -226,6 +238,7 @@ ThreatLens/
 ├── generate_sample.py   # Generate a sample DOCX report
 ├── .env.example         # API key template
 ├── requirements.txt
+├── installer/ThreatLens.wxs # WiX MSI definition
 └── README.md
 ```
 
