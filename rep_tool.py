@@ -40,7 +40,7 @@ from api_sources import (
     query_shodan, query_threatfox, query_urlhaus_host, check_tor_exit,
 )
 from dns_recon import full_ip_recon, full_domain_recon
-from risk_engine import calculate_ip_risk, calculate_domain_risk, get_risk_badge
+from risk_engine import calculate_ip_risk, calculate_domain_risk, get_risk_badge, get_triage_label
 from report_gen import generate_report, generate_txt_report
 from subdomain_enum import enumerate_subdomains, wildcard_expand
 
@@ -389,9 +389,9 @@ def print_full_report(results: dict):
     print(f"  {Colors.BOLD}Timestamp:{Colors.RESET}  {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
     print(f"  {Colors.BOLD}Duration:{Colors.RESET}   {elapsed}s")
 
-    # Known-good indicator
+    # Known-good context is a hint, not a benign verdict.
     if risk.get("is_known_good"):
-        print(f"  {Colors.GREEN}{Colors.BOLD}KNOWN LEGITIMATE{Colors.RESET} — {risk.get('known_good_reason', '')}")
+        print(f"  {Colors.CYAN}{Colors.BOLD}KNOWN-GOOD CONTEXT{Colors.RESET} — {risk.get('known_good_reason', '')}")
 
     # Source verification status
     source_statuses = risk.get("source_statuses", {})
@@ -512,15 +512,15 @@ def print_full_report(results: dict):
 
     # IOC Summary Table
     print_subsection("IOC Summary")
-    action = "BLOCK" if risk["classification"] in ("CRITICAL", "HIGH") else "MONITOR"
-    color = Colors.RED if action == "BLOCK" else Colors.YELLOW
+    action = get_triage_label(risk["classification"])
+    color = Colors.RED if action == "REVIEW" else Colors.CYAN if action == "ENRICH" else Colors.YELLOW
     print(f"  {target:40s} {target_type.upper():8s} {risk['classification']:10s} {color}{action}{Colors.RESET}")
 
     # Related IOCs
     if otx and otx.get("malware_samples"):
         for m in otx["malware_samples"][:3]:
             if m.get("hash"):
-                print(f"  {m['hash'][:40]:40s} {'HASH':8s} {'HIGH':10s} {Colors.RED}BLOCK{Colors.RESET}")
+                print(f"  {m['hash'][:40]:40s} {'HASH':8s} {'HIGH':10s} {Colors.RED}REVIEW{Colors.RESET}")
 
     print(f"\n{Colors.DIM}{'─'*70}")
     print(f"  Investigation completed in {elapsed}s")
@@ -745,8 +745,8 @@ Free-tier sources (no key needed): IPInfo, OTX, ThreatFox, URLhaus
             print(f"  {'─'*40} {'─'*8} {'─'*8} {'─'*10} {'─'*8}")
             for r in all_results:
                 risk = r["risk"]
-                action = "BLOCK" if risk["classification"] in ("CRITICAL", "HIGH") else "MONITOR"
-                color = Colors.RED if action == "BLOCK" else Colors.YELLOW
+                action = get_triage_label(risk["classification"])
+                color = Colors.RED if action == "REVIEW" else Colors.CYAN if action == "ENRICH" else Colors.YELLOW
                 print(f"  {r['target']:<40s} {r['target_type'].upper():<8s} {risk['score']:<8d} "
                       f"{risk['classification']:<10s} {color}{action}{Colors.RESET}")
             print(f"\n  {len(all_results)} target(s) analyzed.\n")

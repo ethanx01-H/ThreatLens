@@ -9,6 +9,7 @@ from datetime import datetime
 from typing import Dict, List, Any, Optional
 
 import os as _os
+from risk_engine import get_triage_label
 
 try:
     from docx import Document
@@ -635,22 +636,22 @@ def generate_report(
 
     # ─── IOC Table ──────────────────────────────────────────────
     ioc_entries = []
-    action = "BLOCK" if risk_cls in ("CRITICAL", "HIGH") else "MONITOR"
+    action = get_triage_label(risk_cls)
     ioc_entries.append((target, target_type.upper(), risk_cls, action, "Primary indicator"))
 
     if otx and otx.get("malware_samples"):
         for m in otx["malware_samples"][:3]:
             if m.get("hash"):
-                ioc_entries.append((m["hash"][:16] + "...", "HASH", "HIGH", "BLOCK",
+                ioc_entries.append((m["hash"][:16] + "...", "HASH", "HIGH", "REVIEW",
                                     f"Malware: {m.get('malware_name', 'Unknown')}"))
 
     if threatfox and threatfox.get("iocs"):
         for ioc in threatfox["iocs"][:3]:
             ioc_entries.append((ioc.get("ioc", "")[:40], ioc.get("ioc_type", ""),
-                                "HIGH", "BLOCK", f"Malware: {ioc.get('malware', '')}"))
+                                "HIGH", "REVIEW", f"Malware: {ioc.get('malware', '')}"))
 
     if ioc_entries:
-        ioc_table = _make_header_table(doc, "IOC Table — Block/Monitor Actions",
+        ioc_table = _make_header_table(doc, "IOC Table — Review/Monitor Priorities",
                                         ["Indicator", "Type", "Severity", "Action", "Notes"],
                                         ioc_entries, ncols=5)
         for i, (ind, itype, sev, act, notes) in enumerate(ioc_entries):
@@ -659,7 +660,7 @@ def generate_report(
             _set_cell_shading(ioc_table.rows[row_idx].cells[2], hex_c)
             tc = RGBColor(255, 255, 255) if wt else RGBColor(0, 0, 0)
             _ct(ioc_table.rows[row_idx].cells[2], sev, bold=True, size=Pt(8), color=tc)
-            act_color = "E74C3C" if act == "BLOCK" else "F39C12"
+            act_color = "E67E22" if act == "REVIEW" else "3498DB" if act == "MONITOR" else "7657D5"
             _set_cell_shading(ioc_table.rows[row_idx].cells[3], act_color)
             _ct(ioc_table.rows[row_idx].cells[3], act, bold=True, size=Pt(8),
                 color=RGBColor(255, 255, 255))
@@ -854,13 +855,14 @@ def generate_txt_report(
     is_good = risk.get("is_known_good", False)
 
     if is_good:
-        ln(f"  STATUS: KNOWN LEGITIMATE — {risk.get('known_good_reason', '')}")
+        ln(f"  CONTEXT: KNOWN-GOOD LIST MATCH — {risk.get('known_good_reason', '')}")
+        ln("  This context does not establish that the indicator is benign.")
         ln()
 
     kv("Risk Score", f"{risk.get('score', 0)}/100")
     kv("Classification", risk.get("classification", "N/A"))
     kv("Signals Detected", str(risk.get("signal_count", 0)))
-    kv("Known-Good Status", "YES" if is_good else "No")
+    kv("Known-Good Context", "MATCH (context only)" if is_good else "No match")
 
     if not_checked:
         ln()
@@ -1140,9 +1142,9 @@ def generate_txt_report(
             ln()
 
     # ─── 8. IOC Table ──────────────────────────────────────────
-    sec("8. IOC TABLE — BLOCK/MONITOR ACTIONS")
+    sec("8. IOC TABLE — REVIEW/MONITOR PRIORITIES")
     classification_val = risk.get("classification", "LOW")
-    action = "BLOCK" if classification_val in ("CRITICAL", "HIGH") else "MONITOR"
+    action = get_triage_label(classification_val)
     ln(f"  {'Indicator':<42s} {'Type':<8s} {'Severity':<10s} {'Action':<8s} Notes")
     ln(f"  {'-' * 80}")
     ln(f"  {target:<42s} {target_type.upper():<8s} {classification_val:<10s} {action:<8s} Primary indicator")
@@ -1150,11 +1152,11 @@ def generate_txt_report(
     if otx and otx.get("malware_samples"):
         for m in otx["malware_samples"][:3]:
             if m.get("hash"):
-                ln(f"  {m['hash'][:40]:<42s} {'HASH':<8s} {'HIGH':<10s} {'BLOCK':<8s} {m.get('malware_name', '')[:25]}")
+                ln(f"  {m['hash'][:40]:<42s} {'HASH':<8s} {'HIGH':<10s} {'REVIEW':<8s} {m.get('malware_name', '')[:25]}")
 
     if threatfox and threatfox.get("iocs"):
         for ioc in threatfox["iocs"][:3]:
-            ln(f"  {ioc.get('ioc', '')[:40]:<42s} {ioc.get('ioc_type', ''):<8s} {'HIGH':<10s} {'BLOCK':<8s} {ioc.get('malware', '')[:25]}")
+            ln(f"  {ioc.get('ioc', '')[:40]:<42s} {ioc.get('ioc_type', ''):<8s} {'HIGH':<10s} {'REVIEW':<8s} {ioc.get('malware', '')[:25]}")
     ln()
 
     # ─── 9. Recommended Actions ────────────────────────────────
@@ -1307,7 +1309,7 @@ def generate_bulk_txt_report(results_list: list, output_path: str) -> str:
         cls = risk.get("classification", "N/A")
         score = risk.get("score", 0)
         is_good = risk.get("is_known_good", False)
-        status = "KNOWN GOOD" if is_good else cls
+        status = "CONTEXT MATCH" if is_good else cls
         ln(f"  {i:<4d} {r.get('target', '?'):<35s} {r.get('target_type', '?'):<8s} {cls:<10s} {score:<8d} {status}")
     ln()
 
@@ -1318,7 +1320,7 @@ def generate_bulk_txt_report(results_list: list, output_path: str) -> str:
        f"{cls_counts.get('HIGH', 0)} HIGH | "
        f"{cls_counts.get('MEDIUM', 0)} MEDIUM | "
        f"{cls_counts.get('LOW', 0)} LOW | "
-       f"{good_count} known-good")
+       f"{good_count} context match(es)")
 
     # Per-Target Details
     for i, r in enumerate(results_list, 1):
@@ -1330,7 +1332,7 @@ def generate_bulk_txt_report(results_list: list, output_path: str) -> str:
         sec(f"TARGET {i}: {target}")
 
         ln(f"  Type: {r.get('target_type', '?').upper()}  |  Risk: {cls} ({score}/100)  |  "
-           f"Known-Good: {'YES' if risk.get('is_known_good') else 'No'}")
+           f"Known-good context: {'MATCH (context only)' if risk.get('is_known_good') else 'No match'}")
         ln()
 
         # Source verification
@@ -1381,7 +1383,7 @@ def generate_bulk_txt_report(results_list: list, output_path: str) -> str:
         target = r.get("target", "?")
         risk = r.get("risk", {})
         cls = risk.get("classification", "LOW")
-        action = "BLOCK" if cls in ("CRITICAL", "HIGH") else "MONITOR"
+        action = get_triage_label(cls)
         ln(f"  {target:<38s} {r.get('target_type', '?').upper():<8s} {cls:<10s} {action}")
     ln()
 
@@ -1439,7 +1441,7 @@ def generate_bulk_docx_report(results_list: list, output_path: str) -> str:
         ("HIGH", str(cls_counts.get("HIGH", 0))),
         ("MEDIUM", str(cls_counts.get("MEDIUM", 0))),
         ("LOW", str(cls_counts.get("LOW", 0))),
-        ("Known-Good", str(sum(1 for r in results_list if r.get("risk", {}).get("is_known_good")))),
+        ("Known-Good Context Matches", str(sum(1 for r in results_list if r.get("risk", {}).get("is_known_good")))),
     ]
     _make_section_table(doc, "Summary", summary_data)
 
@@ -1526,7 +1528,7 @@ def generate_bulk_docx_report(results_list: list, output_path: str) -> str:
     for r in results_list:
         risk = r.get("risk", {})
         cls = risk.get("classification", "LOW")
-        action = "BLOCK" if cls in ("CRITICAL", "HIGH") else "MONITOR"
+        action = get_triage_label(cls)
         ioc_rows.append((
             r.get("target", "?")[:35],
             r.get("target_type", "?").upper(),
@@ -1540,13 +1542,13 @@ def generate_bulk_docx_report(results_list: list, output_path: str) -> str:
     for i, r in enumerate(results_list):
         risk = r.get("risk", {})
         cls = risk.get("classification", "LOW")
-        action = "BLOCK" if cls in ("CRITICAL", "HIGH") else "MONITOR"
+        action = get_triage_label(cls)
         row_idx = i + 2
         hex_c, wt = SEV_COLORS.get(cls, ("95A5A6", True))
         _set_cell_shading(ioc_table.rows[row_idx].cells[2], hex_c)
         _ct(ioc_table.rows[row_idx].cells[2], cls, bold=True, size=Pt(8),
             color=RGBColor(255, 255, 255) if wt else RGBColor(0, 0, 0))
-        act_c = "E74C3C" if action == "BLOCK" else "F39C12"
+        act_c = "E67E22" if action == "REVIEW" else "3498DB" if action == "MONITOR" else "7657D5"
         _set_cell_shading(ioc_table.rows[row_idx].cells[3], act_c)
         _ct(ioc_table.rows[row_idx].cells[3], action, bold=True, size=Pt(8),
             color=RGBColor(255, 255, 255))

@@ -32,9 +32,9 @@ sample_data = {
         ],
         "mitigations": [],
         "recommended_actions": [
-            "Block IP 185.220.101.34 at perimeter firewall immediately",
-            "Check proxy/firewall logs for historical connections to this IP",
-            "Scan endpoints for Cobalt Strike beacon indicators",
+            "Validate the direct threat evidence against endpoint and network telemetry",
+            "Review proxy and firewall logs for historical connections to this IP",
+            "If confirmed, contain affected hosts under the incident response playbook",
             "Report to hosting abuse contact: abuse@hosting-provider.com",
             "Add to SIEM watchlist for 90-day monitoring",
         ],

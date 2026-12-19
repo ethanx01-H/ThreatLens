@@ -95,7 +95,7 @@ The GitHub Actions workflow at `.github/workflows/build-msi.yml` builds a per-us
 | **Wildcard Search** | `*.domain.com`, `192.168.1.*`, CIDR ranges (`10.0.0.0/24`) |
 | **Network Recon** | DNS (A/AAAA/MX/NS/TXT/SOA/CNAME), reverse DNS, WHOIS, TCP port scan with banner grab |
 | **HTTP/HTTPS Probe** | Server headers, TLS certificate, security header audit |
-| **Risk Scoring Engine** | Tiered multi-signal scoring (0-100) with known-good whitelists |
+| **Risk Scoring Engine** | Tiered multi-signal scoring (0-100) with known-good context hints |
 | **Three-State Verdict** | MALICIOUS / BENIGN / NOT CHECKED per source |
 | **Report Export** | TXT or DOCX — IC Incident Report template style, color-coded tables, IOC tables |
 | **SIEM Detection Rules** | Sigma, Splunk, Elastic SIEM (EQL + KQL + JSON import) |
@@ -113,18 +113,21 @@ The GitHub Actions workflow at `.github/workflows/build-msi.yml` builds a per-us
 | **TIER 2** | MODERATE — suspicious context | OTX pulses (no tags), AbuseIPDB 40-74%, Shodan CVEs, high-risk ports, new domain age |
 | **TIER 3** | WEAK — passive/contextual | OTX malware associations, no reverse DNS, bulletproof ASN |
 
-### Known-Good Whitelist
+### Known-Good Context
 
-64 domains (Google, Microsoft, Cloudflare, Amazon, Apple, etc.) and 10 ASNs are whitelisted. OTX malware associations are suppressed for known-good domains. Score capped at 25 for legitimate infrastructure.
+ThreatLens keeps a curated list of familiar domains and hosting providers as context for analysts. A match is not a benign verdict: shared cloud and CDN infrastructure can host abusive tenants. Known-good context does not cap or reduce the score, suppress findings, or override direct threat evidence. AbuseIPDB's own whitelist flag is also shown as context only.
 
 ### Classification
 
-| Level | Score | Action |
-|-------|-------|--------|
-| CRITICAL | 80-100 | Block immediately, escalate |
-| HIGH | 60-79 | Block after business review |
-| MEDIUM | 35-59 | Add to monitoring watchlist |
-| LOW | 0-34 | Log for reference |
+The score bands prioritize analyst review; they do not authorize automatic blocking. Confirm findings against internal telemetry, source freshness, and business context before applying containment.
+
+| Level | Score | Suggested triage |
+|-------|-------|------------------|
+| CRITICAL | 80-100 | Urgent analyst validation, correlate activity, and escalate through the incident response process. Apply scoped containment only after confirmation. |
+| HIGH | 60-79 | Prioritize review, corroborate with endpoint and network telemetry, and consider scoped controls after validation. |
+| MEDIUM | 35-59 | Investigate context, enrich, and monitor for related activity. |
+| LOW | 0-34 | No strong signal observed in checked sources; retain for reference and review coverage. This is not proof of benignness. |
+| UNKNOWN | — | Insufficient checked data. Configure sources and re-run; do not block or clear based on this result. |
 
 ---
 
@@ -143,7 +146,7 @@ Reports follow the IC Cybersecurity Incident Report template style with Century 
 | 7 | OTX / AbuseIPDB / VT / Shodan / ThreatFox / URLhaus | Per-source detail sections with country names |
 | 8 | Port Scan Results | Open ports, banners, risk levels |
 | 9 | Reverse DNS | PTR records |
-| 10 | IOC Table | BLOCK/MONITOR actions with severity |
+| 10 | IOC Table | REVIEW/MONITOR triage priorities with severity |
 | 11 | Recommended Actions | Classification-based response playbook |
 | 12 | Detection Rules | Sigma + Splunk + Elastic SIEM (EQL, KQL, JSON) |
 | 13 | Appendix | OSINT source URLs for manual verification |
@@ -229,10 +232,10 @@ Free-tier sources (IPInfo, OTX) work without keys. For enhanced coverage, set vi
 ThreatLens/
 ├── rep_tool.py          # CLI entry point & orchestrator
 ├── desktop_app.py       # Native Tkinter desktop UI
-├── config.py            # API keys, constants, risk weights, whitelists
+├── config.py            # API keys, constants, risk weights, context indicators
 ├── api_sources.py       # 7 OSINT API integrations with retry logic
 ├── dns_recon.py         # DNS, WHOIS, port scan, HTTP probe, TLS
-├── risk_engine.py       # Tiered risk scoring with known-good whitelists
+├── risk_engine.py       # Tiered risk scoring with known-good context hints
 ├── report_gen.py        # TXT + DOCX report generators (Sigma/Splunk/Elastic)
 ├── subdomain_enum.py    # Subdomain discovery (crt.sh, OTX, Shodan, VT, brute)
 ├── generate_sample.py   # Generate a sample DOCX report
@@ -245,10 +248,10 @@ ThreatLens/
 | Module | Purpose |
 |--------|---------|
 | `rep_tool.py` | CLI: argparse, bulk analysis, orchestration, Ctrl+C handler |
-| `config.py` | APPDATA persistence, known-good domains/ASNs, API key loading |
+| `config.py` | APPDATA persistence, context domains/ASNs, API key loading |
 | `api_sources.py` | OTX, AbuseIPDB, VT, Shodan, IPInfo, ThreatFox, URLhaus |
 | `dns_recon.py` | DNS resolution, reverse DNS, WHOIS, port scan, HTTP/TLS probe |
-| `risk_engine.py` | 3-tier scoring, whitelist suppression, NOT CHECKED states |
+| `risk_engine.py` | 3-tier scoring, context hints, NOT CHECKED states |
 | `report_gen.py` | TXT + DOCX generators, bulk reports, Sigma/Splunk/Elastic rules |
 | `subdomain_enum.py` | crt.sh, OTX passive DNS, Shodan, VT, DNS brute force, wildcard expand |
 

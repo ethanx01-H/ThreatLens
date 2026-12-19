@@ -1,7 +1,7 @@
 """
 Risk Scoring Engine v2.0
 Multi-signal risk assessment with tiered signal strength,
-whitelist handling, and three-state source verification.
+known-good context indicators, and three-state source verification.
 
 Signal Tiers:
   TIER 1 (STRONG):   Direct malicious verdict — VT detections, AbuseIPDB high,
@@ -26,27 +26,27 @@ from config import (
 
 
 def _is_known_good(target: str, ipinfo: dict = None, recon: dict = None) -> tuple:
-    """Check if target is a known-good domain/org. Returns (is_good, reason)."""
+    """Return a known-good context match. It is not a benign verdict."""
     target_lower = target.lower().strip(".")
 
     # Check known-good domain list
     for good_domain in KNOWN_GOOD_DOMAINS:
         if target_lower == good_domain or target_lower.endswith("." + good_domain):
-            return True, f"Known legitimate domain ({good_domain})"
+            return True, f"Listed domain context ({good_domain})"
 
     # Check known-good ASN
     if ipinfo and not ipinfo.get("error"):
         asn = ipinfo.get("asn", "")
         org = ipinfo.get("isp", "").lower()
         if asn in KNOWN_GOOD_ASNS:
-            return True, f"Known legitimate ASN ({asn} — {ipinfo.get('isp', '')})"
+            return True, f"Listed ASN context ({asn} — {ipinfo.get('isp', '')})"
 
         # Check org name patterns
         good_orgs = ["google", "microsoft", "amazon", "cloudflare", "apple",
                      "facebook", "meta", "akamai", "fastly", "netflix"]
         for g in good_orgs:
             if g in org:
-                return True, f"Known legitimate organization ({ipinfo.get('isp', '')})"
+                return True, f"Provider-name context match ({ipinfo.get('isp', '')})"
 
     return False, ""
 
@@ -131,7 +131,7 @@ def calculate_ip_risk(
 ) -> Dict[str, Any]:
     """
     Calculate composite risk score for an IP address.
-    Uses tiered signal strength and whitelist handling.
+    Uses tiered signal strength. Known-good matches are context only.
     """
     score = 0
     signals = []
@@ -222,8 +222,9 @@ def calculate_ip_risk(
             })
 
         if abuseipdb.get("is_whitelisted"):
-            mitigations.append("IP is whitelisted on AbuseIPDB")
-            score = max(0, score - 15)
+            mitigations.append(
+                "AbuseIPDB marks this IP as whitelisted; treat this as context, not as an override for other evidence."
+            )
 
     # ─── ThreatFox IOCs (TIER 1 — direct C2/malware link) ─────
     if threatfox and not threatfox.get("error"):
@@ -333,7 +334,7 @@ def calculate_ip_risk(
     if recon and recon.get("port_scan") and not recon["port_scan"].get("error"):
         open_ports = recon["port_scan"].get("open_ports", [])
         high_risk = [p for p in open_ports if p in HIGH_RISK_PORTS]
-        if high_risk and not is_good:
+        if high_risk:
             port_score = min(len(high_risk), 3) * 4
             score += port_score
             port_desc = ", ".join(f"{p}({HIGH_RISK_PORTS[p]})" for p in high_risk[:5])
@@ -384,74 +385,57 @@ def calculate_ip_risk(
 
     # ─── OTX Malware Associations (TIER 3 — WEAK) ─────────────
     # These are passive associations, NOT direct malicious verdicts.
-    # A domain like google.com can have malware associations because
-    # malware communicates through it, not because it IS malware.
+    # A popular service can be associated with malware because malware
+    # communicates through it, not because the service itself is malicious.
     if otx and not otx.get("error"):
         malware_count = otx.get("malware_count", 0)
         if malware_count > 0 and otx.get("pulse_count", 0) == 0:
             # Only count if no pulses (pulses already scored above)
             mal_score = min(malware_count, 5) * 2  # Max +10, was +50
-            if is_good:
-                mal_score = 0  # Suppress entirely for known-good domains
-                signals.append({
-                    "source": "OTX",
-                    "signal": f"{malware_count} malware sample(s) associated (contextual only)",
-                    "weight": 0,
-                    "severity": "INFO",
-                    "tier": 3,
-                    "interpretation": "Contextual — passive association, not a direct verdict. "
-                                      "Malware may communicate through this infrastructure without "
-                                      "the infrastructure itself being malicious.",
-                })
-            else:
-                score += mal_score
-                signals.append({
-                    "source": "OTX",
-                    "signal": f"{malware_count} malware sample(s) associated (passive)",
-                    "weight": mal_score,
-                    "severity": "MEDIUM",
-                    "tier": 3,
-                    "interpretation": "Weak — passive association. Samples may communicate through "
-                                      "this IP/domain without it being the source of malware.",
-                })
+            score += mal_score
+            signals.append({
+                "source": "OTX",
+                "signal": f"{malware_count} malware sample(s) associated (passive)",
+                "weight": mal_score,
+                "severity": "LOW",
+                "tier": 3,
+                "interpretation": "Weak — passive association. Samples may communicate through "
+                                  "this IP/domain without it being the source of malware.",
+            })
 
         # OTX URLs (TIER 3 — contextual)
         url_count = otx.get("url_count", 0)
         if url_count > 0:
             url_score = min(url_count, 3) * 3  # Was 6, now 3
-            if is_good:
-                url_score = 0
-            if url_score > 0:
-                score += url_score
-                signals.append({
-                    "source": "OTX",
-                    "signal": f"{url_count} malicious URL(s) historically observed",
-                    "weight": url_score,
-                    "severity": "MEDIUM",
-                    "tier": 3,
-                    "interpretation": "Weak — historical URL observation, may be incidental",
-                })
+            score += url_score
+            signals.append({
+                "source": "OTX",
+                "signal": f"{url_count} malicious URL(s) historically observed",
+                "weight": url_score,
+                "severity": "LOW",
+                "tier": 3,
+                "interpretation": "Weak — historical URL observation, may be incidental",
+            })
 
     # ─── No Reverse DNS (TIER 3) ──────────────────────────────
     if recon and recon.get("reverse_dns"):
         rdns = recon["reverse_dns"]
         if not rdns.get("has_rdns") and recon.get("port_scan", {}).get("open_ports"):
-            if not is_good:
-                rdns_score = 3  # Was 5, now 3
-                score += rdns_score
-                signals.append({
-                    "source": "Network",
-                    "signal": "No reverse DNS (PTR) record — active with open ports",
-                    "weight": rdns_score,
-                    "severity": "LOW",
-                    "tier": 3,
-                    "interpretation": "Weak — no PTR record on an active host",
-                })
+            rdns_score = 3  # Weak contextual signal only.
+            score += rdns_score
+            signals.append({
+                "source": "Network",
+                "signal": "No reverse DNS (PTR) record — active with open ports",
+                "weight": rdns_score,
+                "severity": "LOW",
+                "tier": 3,
+                "interpretation": "Weak — no PTR record on an active host",
+            })
 
     # ─── ASN Check (TIER 3 — contextual) ──────────────────────
     if ipinfo and not ipinfo.get("error"):
         asn = ipinfo.get("asn", "")
-        if asn in KNOWN_BAD_ASNS and not is_good:
+        if asn in KNOWN_BAD_ASNS:
             asn_score = 6  # Was 10, now 6
             score += asn_score
             signals.append({
@@ -476,38 +460,10 @@ def calculate_ip_risk(
             "interpretation": "Strong — active TOR exit node",
         })
 
-    # ═══════════════════════════════════════════════════════════
-    # NEGATIVE SCORING: Whitelist / Known-Good adjustments
-    # ═══════════════════════════════════════════════════════════
-
     if is_good:
-        mitigations.append(f"Known-good indicator: {good_reason}")
-        # Don't cap the score at 25. Instead, reduce only weak/contextual signals.
-        # Strong direct malicious evidence (VT detections, ThreatFox IOC, URLhaus)
-        # should still count even for known-good domains.
-        # Zero out TIER 3 (weak/contextual) signals for known-good targets.
-        weak_reduction = 0
-        filtered_signals = []
-        for sig in signals:
-            if sig.get("tier", 3) == 3 and sig["weight"] > 0:
-                weak_reduction += sig["weight"]
-                # Keep the signal but with weight 0 (informational)
-                sig_copy = dict(sig)
-                sig_copy["weight"] = 0
-                sig_copy["severity"] = "INFO"
-                sig_copy["interpretation"] = (
-                    "Suppressed — known-good indicator, weak contextual signal"
-                )
-                filtered_signals.append(sig_copy)
-            else:
-                filtered_signals.append(sig)
-        signals = filtered_signals
-        score = max(0, score - weak_reduction)
-        if weak_reduction > 0:
-            mitigations.append(
-                f"Reduced {weak_reduction} points from weak/contextual signals "
-                f"due to known-good status (strong evidence preserved)"
-            )
+        mitigations.append(
+            f"Known-good context: {good_reason}. This does not establish that the indicator is benign."
+        )
 
     # ─── AbuseIPDB zero reports on known infrastructure ────────
     if abuseipdb and not abuseipdb.get("error"):
@@ -683,7 +639,7 @@ def calculate_domain_risk(
     if recon and recon.get("port_scan") and not recon["port_scan"].get("error"):
         open_ports = recon["port_scan"].get("open_ports", [])
         high_risk = [p for p in open_ports if p in HIGH_RISK_PORTS]
-        if high_risk and not is_good:
+        if high_risk:
             port_score = min(len(high_risk), 3) * 4
             score += port_score
             port_desc = ", ".join(f"{p}({HIGH_RISK_PORTS[p]})" for p in high_risk[:5])
@@ -734,27 +690,15 @@ def calculate_domain_risk(
         malware_count = otx.get("malware_count", 0)
         if malware_count > 0 and otx.get("pulse_count", 0) == 0:
             mal_score = min(malware_count, 5) * 2  # Max +10, was +50
-            if is_good:
-                mal_score = 0
-                signals.append({
-                    "source": "OTX",
-                    "signal": f"{malware_count} malware sample(s) associated (contextual only)",
-                    "weight": 0,
-                    "severity": "INFO",
-                    "tier": 3,
-                    "interpretation": "Contextual — passive association, not a direct verdict. "
-                                      "Malware may communicate through this domain without it being malicious.",
-                })
-            else:
-                score += mal_score
-                signals.append({
-                    "source": "OTX",
-                    "signal": f"{malware_count} malware sample(s) associated (passive)",
-                    "weight": mal_score,
-                    "severity": "MEDIUM",
-                    "tier": 3,
-                    "interpretation": "Weak — passive association only",
-                })
+            score += mal_score
+            signals.append({
+                "source": "OTX",
+                "signal": f"{malware_count} malware sample(s) associated (passive)",
+                "weight": mal_score,
+                "severity": "LOW",
+                "tier": 3,
+                "interpretation": "Weak — passive association only; this is not a direct malicious verdict.",
+            })
 
     # DNS check
     if recon and recon.get("dns"):
@@ -769,32 +713,10 @@ def calculate_domain_risk(
                 "interpretation": "Contextual — no resolution",
             })
 
-    # ═══ NEGATIVE SCORING ═════════════════════════════════════
-
     if is_good:
-        mitigations.append(f"Known-good indicator: {good_reason}")
-        # Don't cap score at 25 — reduce only weak/contextual signals
-        weak_reduction = 0
-        filtered_signals = []
-        for sig in signals:
-            if sig.get("tier", 3) == 3 and sig["weight"] > 0:
-                weak_reduction += sig["weight"]
-                sig_copy = dict(sig)
-                sig_copy["weight"] = 0
-                sig_copy["severity"] = "INFO"
-                sig_copy["interpretation"] = (
-                    "Suppressed — known-good indicator, weak contextual signal"
-                )
-                filtered_signals.append(sig_copy)
-            else:
-                filtered_signals.append(sig)
-        signals = filtered_signals
-        score = max(0, score - weak_reduction)
-        if weak_reduction > 0:
-            mitigations.append(
-                f"Reduced {weak_reduction} points from weak/contextual signals "
-                f"due to known-good status (strong evidence preserved)"
-            )
+        mitigations.append(
+            f"Known-good context: {good_reason}. This does not establish that the indicator is benign."
+        )
 
     if vt and not vt.get("error"):
         if vt.get("malicious", 0) == 0 and vt.get("suspicious", 0) == 0:
@@ -844,56 +766,67 @@ def calculate_domain_risk(
     }
 
 
-def _get_recommended_actions(classification: str, signals: list, is_known_good: bool = False) -> List[str]:
-    """Generate recommended actions based on risk classification."""
-    actions = []
+def get_triage_label(classification: str) -> str:
+    """Map a verdict to a review priority, never an automatic block instruction."""
+    if classification == "UNKNOWN":
+        return "ENRICH"
+    if classification in ("CRITICAL", "HIGH"):
+        return "REVIEW"
+    return "MONITOR"
 
-    if is_known_good:
-        actions.append("No action required — known legitimate indicator")
-        actions.append("Log for reference only")
-        return actions
+
+def _get_recommended_actions(classification: str, signals: list, is_known_good: bool = False) -> List[str]:
+    """Generate analyst guidance; never direct automatic blocking."""
+    actions = []
 
     has_c2 = any("c2" in s.get("signal", "").lower() for s in signals)
     has_malware = any("malware" in s.get("signal", "").lower() and s.get("tier", 3) <= 2
                       for s in signals)
     has_ports = any("port" in s.get("source", "").lower() for s in signals)
     has_brute = any("brute" in s.get("signal", "").lower() for s in signals)
-
-    if classification == "CRITICAL":
-        actions.append("IMMEDIATE: Block IP/domain at perimeter firewall and WAF")
-        actions.append("IMMEDIATE: Search SIEM for all historical connections to this indicator")
-        actions.append("IMMEDIATE: Isolate any hosts that communicated with this indicator")
-        actions.append("ESCALATE: Notify SOC Manager and initiate incident response")
-        if has_c2:
-            actions.append("CRITICAL: Check for C2 beaconing patterns in network logs")
-        if has_malware:
-            actions.append("CRITICAL: Run endpoint scans on all connected hosts")
-        actions.append("Create SIEM detection rule for ongoing monitoring")
-
-    elif classification == "HIGH":
-        actions.append("Block IP/domain at firewall (after business impact review)")
-        actions.append("Search SIEM for connections in the last 30 days")
-        actions.append("Flag for threat hunting — check lateral movement indicators")
-        actions.append("Add to threat intelligence watchlist for monitoring")
-        if has_brute:
-            actions.append("Check for compromised credentials from brute force activity")
-
-    elif classification == "MEDIUM":
-        actions.append("Add to monitoring watchlist (SIEM alert rule)")
-        actions.append("Review traffic patterns to/from this indicator")
-        actions.append("Correlate with other IOCs from the same campaign/pulse")
-        actions.append("Schedule follow-up review in 7 days")
-
-    else:  # LOW
-        actions.append("Log for reference — no immediate action required")
-        actions.append("Include in periodic threat intelligence review")
-        if has_ports:
-            actions.append("Note open ports — may be legitimate service")
+    has_tier1 = any(s.get("tier") == 1 for s in signals)
 
     if classification == "UNKNOWN":
-        actions.insert(0, "INSUFFICIENT DATA: Configure API keys for key sources")
-        actions.append("Re-run analysis after configuring missing API keys")
-        actions.append("Do not make blocking decisions based on UNKNOWN verdict")
+        actions.append("Insufficient checked sources for a reliable low-risk assessment.")
+        actions.append("Configure available API keys and re-run enrichment.")
+        actions.append("Do not block or clear this indicator based on an UNKNOWN result.")
+    elif classification == "CRITICAL":
+        actions.append("Urgent analyst review: validate the highest-severity evidence and its freshness.")
+        actions.append("Correlate the indicator with endpoint, DNS, proxy, firewall, and SIEM telemetry.")
+        actions.append("Escalate through your incident response process and preserve relevant logs.")
+        actions.append("If confirmed in your environment, apply scoped containment under your response policy.")
+        if has_c2:
+            actions.append("Check for command-and-control beaconing patterns in network logs.")
+        if has_malware:
+            actions.append("Scan endpoints that communicated with the indicator and review related alerts.")
+        actions.append("Create or tune a SIEM detection for continued monitoring.")
+
+    elif classification == "HIGH":
+        actions.append("Prioritize analyst review and corroborate evidence with local telemetry.")
+        actions.append("Review recent connections and related endpoint or identity activity.")
+        actions.append("Consider scoped monitoring or containment after validation and impact review.")
+        actions.append("Add to the threat intelligence watchlist while investigating.")
+        if has_brute:
+            actions.append("Check for compromised credentials related to the reported brute-force activity.")
+
+    elif classification == "MEDIUM":
+        actions.append("Review context and correlate with other indicators from the same campaign.")
+        actions.append("Check relevant network and endpoint telemetry for activity.")
+        actions.append("Monitor through a SIEM watchlist or alert rule and schedule a follow-up review.")
+
+    else:  # LOW
+        actions.append("No strong malicious signal observed in the sources that were checked.")
+        actions.append("Retain for reference and review source coverage before closing the alert.")
+        if has_ports:
+            actions.append("Treat exposed ports as service context, not as proof of malicious activity.")
+
+    if has_tier1 and classification in ("LOW", "MEDIUM"):
+        actions.insert(0, "Strong evidence is present despite the composite score; validate it independently.")
+
+    if is_known_good:
+        actions.append(
+            "Known-good domain or hosting context is not proof of benignness; shared infrastructure can host abusive tenants."
+        )
 
     return actions
 

@@ -236,7 +236,7 @@ OTX_MEDIUM_TAGS = {
     "tor", "vpn", "mining", "cryptominer", "ddos",
 }
 
-# ─── Known-Good Domains (suppress false positives) ────────────────
+# ─── Known-Good Domain Context (not a benign verdict) ─────────────
 KNOWN_GOOD_DOMAINS = {
     "google.com", "googleapis.com", "google.co.uk", "google.de", "google.fr",
     "google.co.jp", "google.com.au", "google.ca", "google.com.br",
@@ -265,7 +265,7 @@ KNOWN_GOOD_DOMAINS = {
     "dropbox.com",
 }
 
-# ─── Known-Good ASNs (major cloud/CDN providers) ──────────────────
+# ─── Known-Good ASN Context (major cloud/CDN providers) ───────────
 KNOWN_GOOD_ASNS = {
     "AS15169",  # Google LLC
     "AS16509",  # Amazon (AWS)
