@@ -50,11 +50,11 @@ jobs:
           $msiPath = "$PWD\dist\ThreatLens-$productVersion-x64.msi"
           $wixBin = (Get-ChildItem "${env:ProgramFiles(x86)}\WiX Toolset v3.*\bin\heat.exe" | Select-Object -First 1).DirectoryName
           if (-not $wixBin) { throw 'WiX Toolset 3 heat.exe was not found.' }
-          & "$wixBin\heat.exe" dir "$PWD\dist\ThreatLens" -cg AppFiles -dr INSTALLFOLDER -gg -scom -sreg -sfrag -srd -out "$PWD\build\HarvestedFiles.wxs"
+          & "$wixBin\heat.exe" dir "$PWD\dist\ThreatLens" -cg AppFiles -dr INSTALLFOLDER -gg -scom -sreg -sfrag -srd -var var.PublishDir -out "$PWD\build\HarvestedFiles.wxs"
           if ($LASTEXITCODE -ne 0) { throw 'WiX heat failed.' }
           & "$wixBin\candle.exe" -nologo "-dProductVersion=$productVersion" -out "$PWD\build\ThreatLens.wixobj" "$PWD\installer\ThreatLens.wxs"
           if ($LASTEXITCODE -ne 0) { throw 'WiX candle failed for ThreatLens.wxs.' }
-          & "$wixBin\candle.exe" -nologo -out "$PWD\build\HarvestedFiles.wixobj" "$PWD\build\HarvestedFiles.wxs"
+          & "$wixBin\candle.exe" -nologo "-dPublishDir=$PWD\dist\ThreatLens" -out "$PWD\build\HarvestedFiles.wixobj" "$PWD\build\HarvestedFiles.wxs"
           if ($LASTEXITCODE -ne 0) { throw 'WiX candle failed for harvested application files.' }
           & "$wixBin\light.exe" -nologo -ext WixUIExtension -out $msiPath "$PWD\build\ThreatLens.wixobj" "$PWD\build\HarvestedFiles.wixobj"
           if ($LASTEXITCODE -ne 0) { throw 'WiX light failed.' }
