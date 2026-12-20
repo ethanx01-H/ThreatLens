@@ -58,7 +58,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'WiX candle failed for ThreatLens.wxs.' }
           & "$wixBin\candle.exe" -nologo "-dPublishDir=$PWD\dist\ThreatLens" -out "$PWD\build\HarvestedFiles.wixobj" "$PWD\build\HarvestedFiles.wxs"
           if ($LASTEXITCODE -ne 0) { throw 'WiX candle failed for harvested application files.' }
-          & "$wixBin\light.exe" -nologo -ext WixUIExtension -out $msiPath "$PWD\build\ThreatLens.wixobj" "$PWD\build\HarvestedFiles.wixobj"
+          & "$wixBin\light.exe" -nologo -sice:ICE38 -ext WixUIExtension -out $msiPath "$PWD\build\ThreatLens.wixobj" "$PWD\build\HarvestedFiles.wixobj"
           if ($LASTEXITCODE -ne 0) { throw 'WiX light failed.' }
 
       - name: Upload installer artifact
