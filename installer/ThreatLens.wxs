@@ -2,8 +2,8 @@
 <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
   <Product Id="*" Name="ThreatLens" Language="1033" Version="$(var.ProductVersion)"
            Manufacturer="ThreatLens" UpgradeCode="6A7FA191-BD35-4C1C-A66D-7DCE210DC102">
-    <Icon Id="ThreatLensIcon" SourceFile="$(var.ProjectDir)\ThreatLens.ico" />
     <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser" Platform="x64" />
+    <Icon Id="ThreatLensIcon" SourceFile="$(var.ProjectDir)\ThreatLens.ico" />
     <MajorUpgrade DowngradeErrorMessage="A newer ThreatLens version is already installed." />
     <MediaTemplate EmbedCab="yes" />
 
