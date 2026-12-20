@@ -34,7 +34,7 @@ GREEN = "#9bdd73"
 AMBER = "#f5bd63"
 RED = "#ff637d"
 VIOLET = "#8177f5"
-APP_VERSION = "1.0.6"
+APP_VERSION = "1.0.7"
 
 
 def _get_app_version():
@@ -189,7 +189,8 @@ class ThreatLensApp:
         options.pack(fill="x", padx=15, pady=(0, 11))
         self.scan_ports = tk.BooleanVar(value=False)
         ttk.Checkbutton(options, text="Include active port scan", variable=self.scan_ports).pack(side="left")
-        ttk.Button(options, text="Bulk analyze IPs", command=self.open_bulk_analyzer).pack(side="left", padx=(14, 0))
+        self.bulk_entry_button = ttk.Button(options, text="Bulk analyze", command=self.open_bulk_analyzer)
+        self.bulk_entry_button.pack(side="left", padx=(14, 0))
         tk.Label(options, text="Port scan is off by default · only scan authorized targets.", bg=PANEL,
                  fg=AMBER, font=("Segoe UI", 9)).pack(side="right")
 
@@ -217,6 +218,9 @@ class ThreatLensApp:
         self.evidence_text = self._evidence_tab()
         self.sources_tree = self._sources_tab()
         self.profile_text = self._text_tab("Indicator profile")
+        self.bulk_tree = self._bulk_results_tab()
+        self.bulk_results = {}
+        self.bulk_running = False
 
         bottom = ttk.Frame(self.workspace)
         bottom.pack(fill="x", pady=(10, 0))
@@ -387,6 +391,27 @@ class ThreatLensApp:
         self.tabs.add(frame, text="Source checks")
         return tree
 
+    def _bulk_results_tab(self):
+        frame = ttk.Frame(self.tabs, padding=10)
+        self.bulk_progress = tk.StringVar(value="No bulk analysis has been run.")
+        ttk.Label(frame, textvariable=self.bulk_progress, style="Muted.TLabel").pack(anchor="w", pady=(0, 8))
+        columns = ("target", "type", "classification", "score", "abuse", "reports", "status")
+        tree = ttk.Treeview(frame, columns=columns, show="headings")
+        headings = (("target", "Indicator", 190), ("type", "Type", 75),
+                    ("classification", "Verdict", 110), ("score", "Risk", 70),
+                    ("abuse", "Abuse confidence", 125), ("reports", "Reports", 75),
+                    ("status", "Status", 150))
+        for column, title, width in headings:
+            tree.heading(column, text=title)
+            tree.column(column, width=width, minwidth=65, stretch=True)
+        yscroll = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
+        tree.configure(yscrollcommand=yscroll.set)
+        tree.pack(side="left", fill="both", expand=True)
+        yscroll.pack(side="right", fill="y")
+        tree.bind("<<TreeviewSelect>>", self.select_bulk_result)
+        self.tabs.add(frame, text="Bulk results")
+        return tree
+
     @staticmethod
     def _clear_placeholder(event):
         if event.widget.get() == "Enter an IP address or domain":
@@ -433,16 +458,15 @@ class ThreatLensApp:
 
     def open_bulk_analyzer(self):
         window = tk.Toplevel(self.root)
-        window.title("Bulk IP analysis | ThreatLens")
-        window.geometry("820x620")
-        window.minsize(620, 460)
+        window.title("Bulk analysis | ThreatLens")
+        window.geometry("680x430")
+        window.minsize(520, 360)
         window.configure(bg=BG)
         self.bulk_window = window
-        self.bulk_results = {}
 
-        ttk.Label(window, text="Bulk IP analysis", style="Title.TLabel").pack(anchor="w", padx=18, pady=(16, 3))
-        ttk.Label(window, text="Paste IP addresses or load a .txt file. Use one IP per line; commas and spaces also work.\n"
-                              "Bulk lookups run sequentially; active port scans are skipped.",
+        ttk.Label(window, text="Bulk analysis", style="Title.TLabel").pack(anchor="w", padx=18, pady=(16, 3))
+        ttk.Label(window, text="Paste IP addresses and domains or load a .txt file. Use one indicator per line; commas and spaces also work.\n"
+                              "Bulk lookups run sequentially; active port scans are skipped. Results appear on the main page.",
                   style="SubTitle.TLabel").pack(anchor="w", padx=18, pady=(0, 10))
 
         input_frame = ttk.Frame(window, padding=(18, 0, 18, 8))
@@ -453,30 +477,11 @@ class ThreatLensApp:
 
         controls = ttk.Frame(window, padding=(18, 0, 18, 8))
         controls.pack(fill="x")
-        self.bulk_load_button = ttk.Button(controls, text="Load IPs from .txt", command=self.load_bulk_ips)
+        self.bulk_load_button = ttk.Button(controls, text="Load .txt file", command=self.load_bulk_ips)
         self.bulk_load_button.pack(side="left")
-        self.bulk_run_button = ttk.Button(controls, text="Analyze IPs", style="Accent.TButton",
+        self.bulk_run_button = ttk.Button(controls, text="Analyze indicators", style="Accent.TButton",
                                           command=self.start_bulk_analysis)
         self.bulk_run_button.pack(side="left", padx=(8, 0))
-        self.bulk_status = tk.StringVar(value="Ready")
-        ttk.Label(controls, textvariable=self.bulk_status, style="Muted.TLabel").pack(side="right")
-
-        results_frame = ttk.Frame(window, padding=(18, 0, 18, 18))
-        results_frame.pack(fill="both", expand=True)
-        self.bulk_tree = ttk.Treeview(results_frame,
-                                      columns=("target", "classification", "score", "abuse", "reports", "status"),
-                                      show="headings")
-        headings = (("target", "IP address", 170), ("classification", "Verdict", 110),
-                    ("score", "Risk", 65), ("abuse", "Abuse confidence", 125),
-                    ("reports", "Reports", 75), ("status", "Status", 120))
-        for column, title, width in headings:
-            self.bulk_tree.heading(column, text=title)
-            self.bulk_tree.column(column, width=width, minwidth=65, stretch=True)
-        yscroll = ttk.Scrollbar(results_frame, orient="vertical", command=self.bulk_tree.yview)
-        self.bulk_tree.configure(yscrollcommand=yscroll.set)
-        self.bulk_tree.pack(side="left", fill="both", expand=True)
-        yscroll.pack(side="right", fill="y")
-        self.bulk_tree.bind("<<TreeviewSelect>>", self.select_bulk_result)
 
     def load_bulk_ips(self):
         path = filedialog.askopenfilename(parent=self.bulk_window, title="Load IP list",
@@ -492,78 +497,94 @@ class ThreatLensApp:
         self.bulk_input.insert("1.0", content)
 
     @staticmethod
-    def _parse_bulk_ips(content):
-        ips = []
+    def _parse_bulk_indicators(content):
+        indicators = []
         invalid = []
         seen = set()
         for line in content.splitlines():
             line = line.split("#", 1)[0]
             for token in line.replace(",", " ").replace(";", " ").split():
+                token = token.strip().rstrip(".")
                 try:
                     normalized = str(ipaddress.ip_address(token.strip()))
+                    kind = "ip"
                 except ValueError:
-                    invalid.append(token.strip())
-                    continue
+                    if is_domain(token):
+                        normalized = token.lower()
+                        kind = "domain"
+                    else:
+                        invalid.append(token)
+                        continue
                 if normalized not in seen:
                     seen.add(normalized)
-                    ips.append(normalized)
-        return ips, invalid
+                    indicators.append((normalized, kind))
+        return indicators, invalid
 
     def start_bulk_analysis(self):
-        ips, invalid = self._parse_bulk_ips(self.bulk_input.get("1.0", "end"))
+        indicators, invalid = self._parse_bulk_indicators(self.bulk_input.get("1.0", "end"))
         if invalid:
             preview = ", ".join(invalid[:8])
             extra = f" and {len(invalid) - 8} more" if len(invalid) > 8 else ""
-            messagebox.showerror("Invalid IP entries", f"These entries are not valid IP addresses: {preview}{extra}",
+            messagebox.showerror("Invalid entries", f"These entries are not valid IP addresses or domains: {preview}{extra}",
                                  parent=self.bulk_window)
             return
-        if not ips:
-            messagebox.showinfo("No IP addresses", "Paste IP addresses or load an IP list first.",
+        if not indicators:
+            messagebox.showinfo("No indicators", "Paste IP addresses or domains, or load a list first.",
                                 parent=self.bulk_window)
             return
 
         self.bulk_results.clear()
         for row in self.bulk_tree.get_children():
             self.bulk_tree.delete(row)
+        self.bulk_tree.selection_remove(*self.bulk_tree.selection())
         self.bulk_run_button.configure(state="disabled")
         self.bulk_load_button.configure(state="disabled")
         self.bulk_input.configure(state="disabled")
-        self.bulk_status.set(f"Starting {len(ips)} IP investigations…")
-        threading.Thread(target=self._bulk_investigation_worker, args=(ips,), daemon=True).start()
+        self.bulk_entry_button.configure(state="disabled")
+        self.bulk_running = True
+        self.tabs.select(self.bulk_tree.master)
+        self.bulk_progress.set(f"Analyzing {len(indicators)} indicators…")
+        self.status.set(f"Bulk analysis started · {len(indicators)} indicators")
+        self.analyze_button.configure(state="disabled")
+        window = self.bulk_window
+        self.bulk_window = None
+        window.destroy()
+        threading.Thread(target=self._bulk_investigation_worker, args=(indicators,), daemon=True).start()
 
-    def _bulk_investigation_worker(self, ips):
-        for index, ip in enumerate(ips, 1):
+    def _bulk_investigation_worker(self, indicators):
+        for index, (target, kind) in enumerate(indicators, 1):
             try:
                 with contextlib.redirect_stdout(io.StringIO()):
-                    result = investigate_ip(ip, skip_ports=True, skip_tor=True)
-                self.root.after(0, self._add_bulk_result, index, len(ips), ip, result, None)
+                    if kind == "ip":
+                        result = investigate_ip(target, skip_ports=True, skip_tor=True)
+                    else:
+                        result = investigate_domain(target, skip_ports=True)
+                self.root.after(0, self._add_bulk_result, index, len(indicators), target, kind, result, None)
             except Exception as exc:
-                self.root.after(0, self._add_bulk_result, index, len(ips), ip, None, str(exc))
-        self.root.after(0, self._bulk_analysis_finished)
+                self.root.after(0, self._add_bulk_result, index, len(indicators), target, kind, None, str(exc))
+        self.root.after(0, self._bulk_analysis_finished, len(indicators))
 
-    def _add_bulk_result(self, index, total, ip, result, error):
-        if not self.bulk_window.winfo_exists():
-            return
+    def _add_bulk_result(self, index, total, target, kind, result, error):
         if error:
-            self.bulk_tree.insert("", "end", iid=ip, values=(ip, "—", "—", "—", "—", f"Failed: {error}"))
+            self.bulk_tree.insert("", "end", iid=target,
+                                  values=(target, kind.upper(), "—", "—", "—", "—", f"Failed: {error}"))
         else:
             risk = result.get("risk") or {}
             abuse = result.get("abuseipdb") or {}
             confidence = "Unavailable" if abuse.get("error") else f"{abuse.get('abuse_confidence_score', 0)}%"
             reports = "—" if abuse.get("error") else abuse.get("total_reports", 0)
-            self.bulk_results[ip] = result
-            self.bulk_tree.insert("", "end", iid=ip,
-                                  values=(ip, risk.get("classification", "UNKNOWN"),
+            self.bulk_results[target] = result
+            self.bulk_tree.insert("", "end", iid=target,
+                                  values=(target, kind.upper(), risk.get("classification", "UNKNOWN"),
                                           f"{risk.get('score', 0)}/100", confidence, reports, "Complete"))
-        self.bulk_status.set(f"Analyzed {index} of {total} IPs")
+        self.bulk_progress.set(f"Analyzed {index} of {total} indicators…")
 
-    def _bulk_analysis_finished(self):
-        if not self.bulk_window.winfo_exists():
-            return
-        self.bulk_run_button.configure(state="normal")
-        self.bulk_load_button.configure(state="normal")
-        self.bulk_input.configure(state="normal")
-        self.bulk_status.set(f"Finished · {len(self.bulk_results)} successful")
+    def _bulk_analysis_finished(self, total):
+        self.bulk_running = False
+        self.analyze_button.configure(state="normal")
+        self.bulk_entry_button.configure(state="normal")
+        self.bulk_progress.set(f"Finished · {len(self.bulk_results)} of {total} successful. Select a row to inspect it.")
+        self.status.set(f"Bulk analysis complete · {len(self.bulk_results)} of {total} successful")
 
     def select_bulk_result(self, _event=None):
         selection = self.bulk_tree.selection()
@@ -575,7 +596,8 @@ class ThreatLensApp:
 
     def display_result(self, data):
         self.last_result = data
-        self.analyze_button.configure(state="normal")
+        if not self.bulk_running:
+            self.analyze_button.configure(state="normal")
         risk = data.get("risk") or {}
         score = risk.get("score", 0)
         classification = risk.get("classification", "UNKNOWN")
