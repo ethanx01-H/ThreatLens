@@ -34,7 +34,7 @@ GREEN = "#9bdd73"
 AMBER = "#f5bd63"
 RED = "#ff637d"
 VIOLET = "#8177f5"
-APP_VERSION = "1.0.4"
+APP_VERSION = "1.0.5"
 
 
 def _get_app_version():
@@ -189,7 +189,8 @@ class ThreatLensApp:
         options.pack(fill="x", padx=15, pady=(0, 11))
         self.scan_ports = tk.BooleanVar(value=False)
         ttk.Checkbutton(options, text="Include active port scan", variable=self.scan_ports).pack(side="left")
-        tk.Label(options, text="Port scan is off by default; scan only authorized targets.", bg=PANEL,
+        ttk.Button(options, text="Bulk analyze IPs", command=self.open_bulk_analyzer).pack(side="left", padx=(14, 0))
+        tk.Label(options, text="Port scan is off by default · only scan authorized targets.", bg=PANEL,
                  fg=AMBER, font=("Segoe UI", 9)).pack(side="right")
 
         self.status = tk.StringVar(value="Ready")
@@ -429,6 +430,148 @@ class ThreatLensApp:
         self.status.set("Investigation failed")
         self.analyze_button.configure(state="normal")
         messagebox.showerror("Investigation failed", error, parent=self.root)
+
+    def open_bulk_analyzer(self):
+        window = tk.Toplevel(self.root)
+        window.title("Bulk IP analysis | ThreatLens")
+        window.geometry("820x620")
+        window.minsize(620, 460)
+        window.configure(bg=BG)
+        self.bulk_window = window
+        self.bulk_results = {}
+
+        ttk.Label(window, text="Bulk IP analysis", style="Title.TLabel").pack(anchor="w", padx=18, pady=(16, 3))
+        ttk.Label(window, text="Paste IP addresses or load a .txt file. Use one IP per line; commas and spaces also work.\n"
+                              "Bulk lookups run sequentially; active port scans are skipped.",
+                  style="SubTitle.TLabel").pack(anchor="w", padx=18, pady=(0, 10))
+
+        input_frame = ttk.Frame(window, padding=(18, 0, 18, 8))
+        input_frame.pack(fill="x")
+        self.bulk_input = ScrolledText(input_frame, height=7, bg=PANEL, fg=FG, insertbackground=FG,
+                                       relief="flat", wrap="word", font=("Consolas", 10), padx=10, pady=8)
+        self.bulk_input.pack(fill="x", expand=True)
+
+        controls = ttk.Frame(window, padding=(18, 0, 18, 8))
+        controls.pack(fill="x")
+        self.bulk_load_button = ttk.Button(controls, text="Load IPs from .txt", command=self.load_bulk_ips)
+        self.bulk_load_button.pack(side="left")
+        self.bulk_run_button = ttk.Button(controls, text="Analyze IPs", style="Accent.TButton",
+                                          command=self.start_bulk_analysis)
+        self.bulk_run_button.pack(side="left", padx=(8, 0))
+        self.bulk_status = tk.StringVar(value="Ready")
+        ttk.Label(controls, textvariable=self.bulk_status, style="Muted.TLabel").pack(side="right")
+
+        results_frame = ttk.Frame(window, padding=(18, 0, 18, 18))
+        results_frame.pack(fill="both", expand=True)
+        self.bulk_tree = ttk.Treeview(results_frame,
+                                      columns=("target", "classification", "score", "abuse", "reports", "status"),
+                                      show="headings")
+        headings = (("target", "IP address", 170), ("classification", "Verdict", 110),
+                    ("score", "Risk", 65), ("abuse", "Abuse confidence", 125),
+                    ("reports", "Reports", 75), ("status", "Status", 120))
+        for column, title, width in headings:
+            self.bulk_tree.heading(column, text=title)
+            self.bulk_tree.column(column, width=width, minwidth=65, stretch=True)
+        yscroll = ttk.Scrollbar(results_frame, orient="vertical", command=self.bulk_tree.yview)
+        self.bulk_tree.configure(yscrollcommand=yscroll.set)
+        self.bulk_tree.pack(side="left", fill="both", expand=True)
+        yscroll.pack(side="right", fill="y")
+        self.bulk_tree.bind("<<TreeviewSelect>>", self.select_bulk_result)
+
+    def load_bulk_ips(self):
+        path = filedialog.askopenfilename(parent=self.bulk_window, title="Load IP list",
+                                          filetypes=[("Text files", "*.txt"), ("All files", "*.*")])
+        if not path:
+            return
+        try:
+            content = Path(path).read_text(encoding="utf-8-sig")
+        except (OSError, UnicodeError) as exc:
+            messagebox.showerror("Could not load IP list", str(exc), parent=self.bulk_window)
+            return
+        self.bulk_input.delete("1.0", "end")
+        self.bulk_input.insert("1.0", content)
+
+    @staticmethod
+    def _parse_bulk_ips(content):
+        ips = []
+        invalid = []
+        seen = set()
+        for line in content.splitlines():
+            line = line.split("#", 1)[0]
+            for token in line.replace(",", " ").replace(";", " ").split():
+                try:
+                    normalized = str(ipaddress.ip_address(token.strip()))
+                except ValueError:
+                    invalid.append(token.strip())
+                    continue
+                if normalized not in seen:
+                    seen.add(normalized)
+                    ips.append(normalized)
+        return ips, invalid
+
+    def start_bulk_analysis(self):
+        ips, invalid = self._parse_bulk_ips(self.bulk_input.get("1.0", "end"))
+        if invalid:
+            preview = ", ".join(invalid[:8])
+            extra = f" and {len(invalid) - 8} more" if len(invalid) > 8 else ""
+            messagebox.showerror("Invalid IP entries", f"These entries are not valid IP addresses: {preview}{extra}",
+                                 parent=self.bulk_window)
+            return
+        if not ips:
+            messagebox.showinfo("No IP addresses", "Paste IP addresses or load an IP list first.",
+                                parent=self.bulk_window)
+            return
+
+        self.bulk_results.clear()
+        for row in self.bulk_tree.get_children():
+            self.bulk_tree.delete(row)
+        self.bulk_run_button.configure(state="disabled")
+        self.bulk_load_button.configure(state="disabled")
+        self.bulk_input.configure(state="disabled")
+        self.bulk_status.set(f"Starting {len(ips)} IP investigations…")
+        threading.Thread(target=self._bulk_investigation_worker, args=(ips,), daemon=True).start()
+
+    def _bulk_investigation_worker(self, ips):
+        for index, ip in enumerate(ips, 1):
+            try:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    result = investigate_ip(ip, skip_ports=True, skip_tor=True)
+                self.root.after(0, self._add_bulk_result, index, len(ips), ip, result, None)
+            except Exception as exc:
+                self.root.after(0, self._add_bulk_result, index, len(ips), ip, None, str(exc))
+        self.root.after(0, self._bulk_analysis_finished)
+
+    def _add_bulk_result(self, index, total, ip, result, error):
+        if not self.bulk_window.winfo_exists():
+            return
+        if error:
+            self.bulk_tree.insert("", "end", iid=ip, values=(ip, "—", "—", "—", "—", f"Failed: {error}"))
+        else:
+            risk = result.get("risk") or {}
+            abuse = result.get("abuseipdb") or {}
+            confidence = "Unavailable" if abuse.get("error") else f"{abuse.get('abuse_confidence_score', 0)}%"
+            reports = "—" if abuse.get("error") else abuse.get("total_reports", 0)
+            self.bulk_results[ip] = result
+            self.bulk_tree.insert("", "end", iid=ip,
+                                  values=(ip, risk.get("classification", "UNKNOWN"),
+                                          f"{risk.get('score', 0)}/100", confidence, reports, "Complete"))
+        self.bulk_status.set(f"Analyzed {index} of {total} IPs")
+
+    def _bulk_analysis_finished(self):
+        if not self.bulk_window.winfo_exists():
+            return
+        self.bulk_run_button.configure(state="normal")
+        self.bulk_load_button.configure(state="normal")
+        self.bulk_input.configure(state="normal")
+        self.bulk_status.set(f"Finished · {len(self.bulk_results)} successful")
+
+    def select_bulk_result(self, _event=None):
+        selection = self.bulk_tree.selection()
+        if not selection:
+            return
+        result = self.bulk_results.get(selection[0])
+        if result:
+            self.display_result(result)
 
     def display_result(self, data):
         self.last_result = data
