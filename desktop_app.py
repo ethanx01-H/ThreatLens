@@ -4,14 +4,20 @@ import contextlib
 import io
 import ipaddress
 import json
+import os
 import signal
+import subprocess
+import sys
 import threading
 import tkinter as tk
+from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 from tkinter.scrolledtext import ScrolledText
 
 import config
 from rep_tool import investigate_domain, investigate_ip, is_domain, is_ip
+from report_gen import generate_report, generate_txt_report
+from updater import download_release_installer, get_latest_release, parse_version
 
 # rep_tool installs a CLI Ctrl+C handler during import; the desktop app uses
 # the normal Python handler instead.
@@ -28,6 +34,27 @@ GREEN = "#9bdd73"
 AMBER = "#f5bd63"
 RED = "#ff637d"
 VIOLET = "#8177f5"
+APP_VERSION = "1.0.1"
+
+
+def _get_app_version():
+    """Read the installer-stamped version, with a source-run fallback."""
+    if getattr(sys, "frozen", False):
+        version_file = Path(sys.executable).resolve().parent / "version.txt"
+        try:
+            return version_file.read_text(encoding="utf-8").strip() or APP_VERSION
+        except OSError:
+            pass
+    return APP_VERSION
+
+
+APP_VERSION = _get_app_version()
+
+
+def _asset_path(name):
+    """Return a bundled asset path for source and PyInstaller runs."""
+    base_path = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+    return base_path / name
 
 
 def demo_result():
@@ -37,6 +64,10 @@ def demo_result():
         "target": "203.0.113.42",
         "target_type": "ip",
         "elapsed_seconds": 1.8,
+        "abuseipdb": {
+            "source": "AbuseIPDB", "abuse_confidence_score": 91,
+            "total_reports": 34, "error": None, "status": "SUCCESS",
+        },
         "ipinfo": {"asn": "AS64500", "isp": "Example Hosting", "country": "Example"},
         "risk": {
             "score": 86,
@@ -73,6 +104,10 @@ class ThreatLensApp:
         self.root.geometry("1100x740")
         self.root.minsize(700, 600)
         self.root.configure(bg=BG)
+        try:
+            self.root.iconbitmap(default=str(_asset_path("ThreatLens.ico")))
+        except (OSError, tk.TclError):
+            pass
         self.last_result = None
         self._configure_style()
         self._build_ui()
@@ -120,6 +155,8 @@ class ThreatLensApp:
         titles.pack(side="left")
         ttk.Label(titles, text="ThreatLens", style="Title.TLabel").pack(anchor="w")
         ttk.Label(titles, text="SECURITY OPERATIONS  /  IOC INVESTIGATION", style="SubTitle.TLabel").pack(anchor="w")
+        self.update_button = ttk.Button(top, text="Check for updates", command=self.check_for_updates)
+        self.update_button.pack(side="right", padx=(8, 0), anchor="center")
         ttk.Button(top, text="API key settings", command=self.open_settings).pack(side="right", anchor="center")
 
         self.layout = ttk.Frame(outer)
@@ -174,7 +211,7 @@ class ThreatLensApp:
         self.tabs = ttk.Notebook(self.workspace)
         self.tabs.pack(fill="both", expand=True)
         self.overview_text = self._text_tab("Overview")
-        self.evidence_text = self._text_tab("Threat evidence")
+        self.evidence_text = self._evidence_tab()
         self.sources_tree = self._sources_tab()
         self.profile_text = self._text_tab("Indicator profile")
 
@@ -182,7 +219,7 @@ class ThreatLensApp:
         bottom.pack(fill="x", pady=(10, 0))
         ttk.Label(bottom, text="Intelligence supports investigation; validate findings against your environment.",
                   style="Muted.TLabel").pack(side="left")
-        self.export_button = ttk.Button(bottom, text="Export JSON", command=self.export_json, state="disabled")
+        self.export_button = ttk.Button(bottom, text="Export report", command=self.export_report, state="disabled")
         self.export_button.pack(side="right")
         self.root.bind("<Configure>", self._responsive_layout)
 
@@ -238,6 +275,80 @@ class ThreatLensApp:
         text.pack(fill="both", expand=True)
         self.tabs.add(frame, text=title)
         return text
+
+    def _evidence_tab(self):
+        frame = ttk.Frame(self.tabs, padding=10)
+        chart_frame = tk.Frame(frame, bg=PANEL, highlightbackground=LINE, highlightthickness=1)
+        chart_frame.pack(fill="x", pady=(0, 10))
+        self.abuse_chart = tk.Canvas(chart_frame, height=176, bg=PANEL, highlightthickness=0)
+        self.abuse_chart.pack(fill="x", expand=True, padx=8, pady=6)
+        self.abuse_chart.bind("<Configure>", lambda _event: self._draw_abuseipdb_chart())
+
+        text = ScrolledText(frame, bg=PANEL, fg=FG, insertbackground=FG, relief="flat", wrap="word",
+                            font=("Segoe UI", 10), padx=12, pady=10, state="disabled")
+        text.pack(fill="both", expand=True)
+        self.tabs.add(frame, text="Threat evidence")
+        self._draw_abuseipdb_chart()
+        return text
+
+    def _draw_abuseipdb_chart(self, abuseipdb=None):
+        """Draw AbuseIPDB confidence and report count on independent scales."""
+        canvas = getattr(self, "abuse_chart", None)
+        if canvas is None or not canvas.winfo_exists():
+            return
+
+        canvas.delete("all")
+        width = max(canvas.winfo_width(), 420)
+        plot_left = 164
+        plot_right = max(plot_left + 150, width - 132)
+        plot_width = plot_right - plot_left
+
+        canvas.create_text(16, 16, text="ABUSEIPDB REPUTATION", anchor="nw", fill=FG,
+                           font=("Segoe UI", 9, "bold"))
+        if not abuseipdb or abuseipdb.get("error"):
+            message = "Run an IP investigation to see AbuseIPDB data."
+            if abuseipdb and abuseipdb.get("error"):
+                message = f"AbuseIPDB data unavailable · {abuseipdb['error']}"
+            canvas.create_text(16, 83, text=message, anchor="w", fill=MUTED,
+                               font=("Segoe UI", 10))
+            return
+
+        try:
+            confidence = max(0, min(100, float(abuseipdb.get("abuse_confidence_score", 0))))
+        except (TypeError, ValueError):
+            confidence = 0
+        try:
+            reports = max(0, int(abuseipdb.get("total_reports", 0)))
+        except (TypeError, ValueError):
+            reports = 0
+
+        report_max = next((limit for limit in (10, 25, 50, 100, 250, 500, 1000, 2500, 5000,
+                                               10000, 25000, 50000, 100000)
+                           if reports <= limit), 100000)
+        if reports > report_max:
+            report_max = ((reports + 99999) // 100000) * 100000
+
+        def draw_bar(label, value_text, fraction, y, color, ticks):
+            canvas.create_text(16, y + 7, text=label, anchor="w", fill=MUTED,
+                               font=("Segoe UI", 9, "bold"))
+            canvas.create_rectangle(plot_left, y, plot_right, y + 14,
+                                    fill=PANEL_2, outline=PANEL_2)
+            canvas.create_rectangle(plot_left, y, plot_left + plot_width * fraction, y + 14,
+                                    fill=color, outline=color)
+            canvas.create_text(width - 16, y + 7, text=value_text, anchor="e", fill=FG,
+                               font=("Segoe UI", 10, "bold"))
+            for tick_value, tick_label in ticks:
+                x = plot_left + plot_width * tick_value
+                canvas.create_line(x, y + 16, x, y + 19, fill=MUTED)
+                canvas.create_text(x, y + 22, text=tick_label, anchor="n", fill=MUTED,
+                                   font=("Segoe UI", 8))
+
+        confidence_color = RED if confidence >= 75 else AMBER if confidence >= 40 else GREEN
+        draw_bar("CONFIDENCE", f"{confidence:g}%", confidence / 100, 45, confidence_color,
+                 [(0, "0%"), (0.5, "50%"), (1, "100%")])
+        midpoint = report_max / 2
+        draw_bar("TOTAL REPORTS", f"{reports:,}", reports / report_max, 112, CYAN,
+                 [(0, "0"), (0.5, f"{midpoint:,.0f}"), (1, f"{report_max:,}")])
 
     def _sources_tab(self):
         frame = ttk.Frame(self.tabs, padding=10)
@@ -339,6 +450,7 @@ class ThreatLensApp:
                              f"   {item.get('signal', '')}",
                              f"   Tier {item.get('tier', '—')} · {item.get('interpretation', '')}", ""])
         self._put_text(self.evidence_text, "\n".join(evidence))
+        self._draw_abuseipdb_chart(data.get("abuseipdb"))
 
         for row in self.sources_tree.get_children():
             self.sources_tree.delete(row)
@@ -367,21 +479,111 @@ class ThreatLensApp:
             profile.extend(["", "Sources not checked:", *[f"• {source}" for source in not_checked]])
         self._put_text(self.profile_text, "\n".join(profile))
 
-    def export_json(self):
+    def export_report(self):
         if not self.last_result:
             return
+        target = str(self.last_result.get("target") or "investigation")
+        safe_target = "".join(char if char.isalnum() or char in "._-" else "_" for char in target)
         path = filedialog.asksaveasfilename(parent=self.root, title="Export investigation",
-                                            defaultextension=".json",
-                                            filetypes=[("JSON", "*.json")],
-                                            initialfile="ThreatLens-investigation.json")
+                                            defaultextension=".docx",
+                                            filetypes=[("Word report", "*.docx"),
+                                                       ("Text report", "*.txt"),
+                                                       ("JSON data", "*.json")],
+                                            initialfile=f"ThreatLens-{safe_target}")
         if not path:
             return
         try:
-            with open(path, "w", encoding="utf-8") as output:
-                json.dump(self.last_result, output, indent=2, default=str)
+            extension = Path(path).suffix.lower()
+            if extension == ".json":
+                with open(path, "w", encoding="utf-8") as output:
+                    json.dump(self.last_result, output, indent=2, default=str)
+            elif extension in {".docx", ".txt"}:
+                data = self.last_result
+                report_args = {
+                    "target": data.get("target", "Unknown"),
+                    "target_type": data.get("target_type", "unknown"),
+                    "risk_assessment": data.get("risk") or {},
+                    "ipinfo": data.get("ipinfo"),
+                    "otx": data.get("otx"),
+                    "abuseipdb": data.get("abuseipdb"),
+                    "vt": data.get("vt"),
+                    "shodan": data.get("shodan"),
+                    "threatfox": data.get("threatfox"),
+                    "urlhaus": data.get("urlhaus"),
+                    "recon": data.get("recon"),
+                    "output_path": path,
+                }
+                generator = generate_report if extension == ".docx" else generate_txt_report
+                generator(**report_args)
+            else:
+                raise ValueError("Choose a DOCX, TXT, or JSON export format.")
             self.status.set(f"Investigation exported to {path}")
-        except OSError as exc:
+        except Exception as exc:
             messagebox.showerror("Export failed", str(exc), parent=self.root)
+
+    def check_for_updates(self):
+        self.update_button.configure(state="disabled", text="Checking…")
+        self.status.set("Checking GitHub for a newer ThreatLens release…")
+        threading.Thread(target=self._check_updates_worker, daemon=True).start()
+
+    def _check_updates_worker(self):
+        try:
+            update = get_latest_release()
+            self.root.after(0, self._show_update_result, update)
+        except Exception as exc:
+            self.root.after(0, self._update_check_failed, str(exc))
+
+    def _show_update_result(self, update):
+        self.update_button.configure(state="normal", text="Check for updates")
+        if update["version"] <= parse_version(APP_VERSION):
+            self.status.set(f"ThreatLens is up to date · v{APP_VERSION}")
+            messagebox.showinfo("No update available", f"ThreatLens v{APP_VERSION} is up to date.",
+                                parent=self.root)
+            return
+
+        latest = update["tag"].lstrip("v")
+        self.status.set(f"ThreatLens v{latest} is available")
+        if messagebox.askyesno(
+                "Update available",
+                f"ThreatLens v{latest} is available (installed: v{APP_VERSION}).\n\n"
+                "Download the Windows installer and open it now? ThreatLens will close while it updates.",
+                parent=self.root):
+            self.update_button.configure(state="disabled", text="Downloading…")
+            self.status.set(f"Downloading ThreatLens v{latest}…")
+            threading.Thread(target=self._download_update_worker, args=(update,), daemon=True).start()
+
+    def _download_update_worker(self, update):
+        try:
+            installer_path = download_release_installer(update, config.APPDATA_DIR / "updates")
+            self.root.after(0, self._launch_update_installer, installer_path, update["tag"])
+        except Exception as exc:
+            self.root.after(0, self._update_download_failed, str(exc))
+
+    def _launch_update_installer(self, installer_path, release_tag):
+        self.update_button.configure(state="normal", text="Check for updates")
+        if os.name != "nt":
+            self.status.set(f"Windows installer downloaded: {installer_path}")
+            messagebox.showinfo("Installer downloaded", f"Windows installer saved to:\n{installer_path}",
+                                parent=self.root)
+            return
+        try:
+            flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            subprocess.Popen(["msiexec.exe", "/i", str(installer_path)], creationflags=flags,
+                             close_fds=True)
+            self.status.set(f"Starting the v{release_tag.lstrip('v')} installer…")
+            self.root.after(700, self.root.destroy)
+        except OSError as exc:
+            messagebox.showerror("Could not start installer", str(exc), parent=self.root)
+
+    def _update_check_failed(self, error):
+        self.update_button.configure(state="normal", text="Check for updates")
+        self.status.set("Update check failed")
+        messagebox.showerror("Update check failed", error, parent=self.root)
+
+    def _update_download_failed(self, error):
+        self.update_button.configure(state="normal", text="Check for updates")
+        self.status.set("Update download failed")
+        messagebox.showerror("Update download failed", error, parent=self.root)
 
     def open_settings(self):
         window = tk.Toplevel(self.root)

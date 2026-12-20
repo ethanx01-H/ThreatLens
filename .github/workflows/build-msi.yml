@@ -33,6 +33,8 @@ jobs:
         run: >-
           pyinstaller --noconfirm --clean --onedir --windowed
           --name ThreatLens
+          --icon ThreatLens.ico
+          --add-data "ThreatLens.ico;."
           --collect-all shodan
           --hidden-import whois
           --hidden-import dns.resolver
@@ -50,11 +52,12 @@ jobs:
           $productVersion = "${{ github.ref_name }}".TrimStart('v')
           if ($productVersion -notmatch '^\d+\.\d+\.\d+(\.\d+)?$') { $productVersion = '1.0.0' }
           $msiPath = "$PWD\dist\ThreatLens-$productVersion-x64.msi"
+          Set-Content -Path "$PWD\dist\ThreatLens\version.txt" -Value $productVersion -NoNewline -Encoding ascii
           $wixBin = (Get-ChildItem "${env:ProgramFiles(x86)}\WiX Toolset v3.*\bin\heat.exe" | Select-Object -First 1).DirectoryName
           if (-not $wixBin) { throw 'WiX Toolset 3 heat.exe was not found.' }
           & "$wixBin\heat.exe" dir "$PWD\dist\ThreatLens" -cg AppFiles -dr INSTALLFOLDER -gg -scom -sreg -sfrag -srd -var var.PublishDir -out "$PWD\build\HarvestedFiles.wxs"
           if ($LASTEXITCODE -ne 0) { throw 'WiX heat failed.' }
-          & "$wixBin\candle.exe" -nologo "-dProductVersion=$productVersion" -out "$PWD\build\ThreatLens.wixobj" "$PWD\installer\ThreatLens.wxs"
+          & "$wixBin\candle.exe" -nologo "-dProductVersion=$productVersion" "-dProjectDir=$PWD" -out "$PWD\build\ThreatLens.wixobj" "$PWD\installer\ThreatLens.wxs"
           if ($LASTEXITCODE -ne 0) { throw 'WiX candle failed for ThreatLens.wxs.' }
           & "$wixBin\candle.exe" -nologo "-dPublishDir=$PWD\dist\ThreatLens" -out "$PWD\build\HarvestedFiles.wixobj" "$PWD\build\HarvestedFiles.wxs"
           if ($LASTEXITCODE -ne 0) { throw 'WiX candle failed for harvested application files.' }

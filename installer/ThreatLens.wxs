@@ -2,6 +2,7 @@
 <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
   <Product Id="*" Name="ThreatLens" Language="1033" Version="$(var.ProductVersion)"
            Manufacturer="ThreatLens" UpgradeCode="6A7FA191-BD35-4C1C-A66D-7DCE210DC102">
+    <Icon Id="ThreatLensIcon" SourceFile="$(var.ProjectDir)\ThreatLens.ico" />
     <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser" Platform="x64" />
     <MajorUpgrade DowngradeErrorMessage="A newer ThreatLens version is already installed." />
     <MediaTemplate EmbedCab="yes" />
@@ -22,7 +23,8 @@
     <DirectoryRef Id="ProgramMenuDir">
       <Component Id="StartMenuShortcutComponent" Guid="*">
         <Shortcut Id="StartMenuShortcut" Name="ThreatLens" Description="ThreatLens incident response triage"
-                  Target="[INSTALLFOLDER]ThreatLens.exe" WorkingDirectory="INSTALLFOLDER" />
+                  Target="[INSTALLFOLDER]ThreatLens.exe" WorkingDirectory="INSTALLFOLDER"
+                  Icon="ThreatLensIcon" IconIndex="0" />
         <RemoveFolder Id="RemoveProgramMenuDir" On="uninstall" />
         <RegistryValue Root="HKCU" Key="Software\ThreatLens" Name="installed" Type="integer" Value="1" KeyPath="yes" />
       </Component>
