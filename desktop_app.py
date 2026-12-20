@@ -16,7 +16,8 @@ from tkinter.scrolledtext import ScrolledText
 
 import config
 from rep_tool import investigate_domain, investigate_ip, is_domain, is_ip
-from report_gen import generate_report, generate_txt_report
+from report_gen import (generate_bulk_docx_report, generate_bulk_txt_report,
+                        generate_report, generate_txt_report)
 from updater import download_release_installer, get_latest_release, parse_version
 
 # rep_tool installs a CLI Ctrl+C handler during import; the desktop app uses
@@ -34,7 +35,7 @@ GREEN = "#9bdd73"
 AMBER = "#f5bd63"
 RED = "#ff637d"
 VIOLET = "#8177f5"
-APP_VERSION = "1.0.7"
+APP_VERSION = "1.0.8"
 
 
 def _get_app_version():
@@ -220,6 +221,7 @@ class ThreatLensApp:
         self.profile_text = self._text_tab("Indicator profile")
         self.bulk_tree = self._bulk_results_tab()
         self.bulk_results = {}
+        self.bulk_report_results = []
         self.bulk_running = False
 
         bottom = ttk.Frame(self.workspace)
@@ -534,6 +536,7 @@ class ThreatLensApp:
             return
 
         self.bulk_results.clear()
+        self.bulk_report_results.clear()
         for row in self.bulk_tree.get_children():
             self.bulk_tree.delete(row)
         self.bulk_tree.selection_remove(*self.bulk_tree.selection())
@@ -568,12 +571,20 @@ class ThreatLensApp:
         if error:
             self.bulk_tree.insert("", "end", iid=target,
                                   values=(target, kind.upper(), "—", "—", "—", "—", f"Failed: {error}"))
+            self.bulk_report_results.append({
+                "target": target,
+                "target_type": kind,
+                "risk": {"classification": "ERROR", "score": 0, "signals": [],
+                         "recommended_actions": [], "source_statuses": {}},
+                "analysis_error": error,
+            })
         else:
             risk = result.get("risk") or {}
             abuse = result.get("abuseipdb") or {}
             confidence = "Unavailable" if abuse.get("error") else f"{abuse.get('abuse_confidence_score', 0)}%"
             reports = "—" if abuse.get("error") else abuse.get("total_reports", 0)
             self.bulk_results[target] = result
+            self.bulk_report_results.append(result)
             self.bulk_tree.insert("", "end", iid=target,
                                   values=(target, kind.upper(), risk.get("classification", "UNKNOWN"),
                                           f"{risk.get('score', 0)}/100", confidence, reports, "Complete"))
@@ -685,9 +696,20 @@ class ThreatLensApp:
     def _show_export_menu(self):
         menu = tk.Menu(self.root, tearoff=False, bg=PANEL_2, fg=FG,
                        activebackground="#264054", activeforeground=FG)
-        menu.add_command(label="Word report (.docx)", command=lambda: self.export_report(".docx"))
-        menu.add_command(label="Text report (.txt)", command=lambda: self.export_report(".txt"))
-        menu.add_command(label="JSON data (.json)", command=lambda: self.export_report(".json"))
+        if self.last_result:
+            menu.add_command(label="Current result — Word (.docx)", command=lambda: self.export_report(".docx"))
+            menu.add_command(label="Current result — Text (.txt)", command=lambda: self.export_report(".txt"))
+            menu.add_command(label="Current result — JSON (.json)", command=lambda: self.export_report(".json"))
+        if self.bulk_report_results:
+            menu.add_separator()
+            menu.add_command(label="All bulk results — Word (.docx)",
+                             command=lambda: self.export_bulk_report(".docx"))
+            menu.add_command(label="All bulk results — Text (.txt)",
+                             command=lambda: self.export_bulk_report(".txt"))
+            menu.add_command(label="All bulk results — JSON (.json)",
+                             command=lambda: self.export_bulk_report(".json"))
+        if not self.last_result and not self.bulk_report_results:
+            menu.add_command(label="Run an investigation to enable report export", state="disabled")
         x = self.export_button.winfo_rootx()
         y = self.export_button.winfo_rooty() + self.export_button.winfo_height()
         menu.tk_popup(x, y)
@@ -735,6 +757,36 @@ class ThreatLensApp:
             self.status.set(f"Investigation exported to {path}")
         except Exception as exc:
             messagebox.showerror("Export failed", str(exc), parent=self.root)
+
+    def export_bulk_report(self, extension):
+        if not self.bulk_report_results:
+            messagebox.showinfo("Nothing to export", "Run a bulk analysis before exporting its results.",
+                                parent=self.root)
+            return
+        path = filedialog.asksaveasfilename(
+            parent=self.root,
+            title="Export all bulk results",
+            defaultextension=extension,
+            filetypes={".docx": [("Word report", "*.docx")],
+                       ".txt": [("Text report", "*.txt")],
+                       ".json": [("JSON data", "*.json")]}[extension],
+            initialfile=f"ThreatLens-Bulk-Report{extension}")
+        if not path:
+            return
+        try:
+            extension = Path(path).suffix.lower()
+            if extension == ".json":
+                with open(path, "w", encoding="utf-8") as output:
+                    json.dump(self.bulk_report_results, output, indent=2, default=str)
+            elif extension == ".docx":
+                generate_bulk_docx_report(self.bulk_report_results, path)
+            elif extension == ".txt":
+                generate_bulk_txt_report(self.bulk_report_results, path)
+            else:
+                raise ValueError("Choose a DOCX, TXT, or JSON bulk export format.")
+            self.status.set(f"Bulk report exported · {len(self.bulk_report_results)} indicators")
+        except Exception as exc:
+            messagebox.showerror("Bulk report export failed", str(exc), parent=self.root)
 
     def check_for_updates(self):
         self.update_button.configure(state="disabled", text="Checking…")

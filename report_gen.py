@@ -1333,6 +1333,8 @@ def generate_bulk_txt_report(results_list: list, output_path: str) -> str:
 
         ln(f"  Type: {r.get('target_type', '?').upper()}  |  Risk: {cls} ({score}/100)  |  "
            f"Known-good context: {'MATCH (context only)' if risk.get('is_known_good') else 'No match'}")
+        if r.get("analysis_error"):
+            ln(f"  ANALYSIS FAILED: {r['analysis_error']}")
         ln()
 
         # Source verification
@@ -1482,6 +1484,10 @@ def generate_bulk_docx_report(results_list: list, output_path: str) -> str:
 
         _add_styled_paragraph(doc, f"Target {i}: {target}",
                               bold=True, size=Pt(14), color=TITLE_COLOR)
+
+        if r.get("analysis_error"):
+            _add_styled_paragraph(doc, f"Analysis failed: {r['analysis_error']}", size=Pt(9),
+                                  color=RGBColor(0xC0, 0x39, 0x2B))
 
         ipinfo = r.get("ipinfo")
         if ipinfo and not ipinfo.get("error"):
