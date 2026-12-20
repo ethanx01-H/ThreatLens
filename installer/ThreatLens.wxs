@@ -7,6 +7,7 @@
     <MajorUpgrade DowngradeErrorMessage="A newer ThreatLens version is already installed." />
     <MediaTemplate EmbedCab="yes" />
 
+    <WixVariable Id="WixUILicenseRtf" Value="$(var.ProjectDir)\installer\Eula.rtf" />
     <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER" />
     <UIRef Id="WixUI_InstallDir" />
     <UIRef Id="WixUI_ErrorProgressText" />

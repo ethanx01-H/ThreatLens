@@ -41,6 +41,33 @@ jobs:
           --hidden-import dns.reversename
           desktop_app.py
 
+      - name: Sign application executable when a certificate is configured
+        shell: pwsh
+        env:
+          THREATLENS_SIGNING_PFX_BASE64: ${{ secrets.THREATLENS_SIGNING_PFX_BASE64 }}
+          THREATLENS_SIGNING_PFX_PASSWORD: ${{ secrets.THREATLENS_SIGNING_PFX_PASSWORD }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:THREATLENS_SIGNING_PFX_BASE64) -or
+              [string]::IsNullOrWhiteSpace($env:THREATLENS_SIGNING_PFX_PASSWORD)) {
+            Write-Host 'Code signing skipped: signing certificate secrets are not configured.'
+            exit 0
+          }
+          $productVersion = "${{ github.ref_name }}".TrimStart('v')
+          if ($productVersion -notmatch '^\d+\.\d+\.\d+(\.\d+)?$') { $productVersion = '1.0.0' }
+          $msiPath = "$PWD\dist\ThreatLens-$productVersion-x64.msi"
+          $pfxPath = Join-Path $env:RUNNER_TEMP 'threatlens-signing.pfx'
+          try {
+            [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:THREATLENS_SIGNING_PFX_BASE64))
+            $signTool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" |
+              Sort-Object FullName -Descending | Select-Object -First 1
+            if (-not $signTool) { throw 'Windows SDK signtool.exe was not found.' }
+            & $signTool.FullName sign /fd SHA256 /f $pfxPath /p $env:THREATLENS_SIGNING_PFX_PASSWORD /tr http://timestamp.digicert.com /td SHA256 "$PWD\dist\ThreatLens\ThreatLens.exe"
+            if ($LASTEXITCODE -ne 0) { throw 'Authenticode signing failed for ThreatLens.exe.' }
+          }
+          finally {
+            if (Test-Path $pfxPath) { Remove-Item -LiteralPath $pfxPath -Force }
+          }
+
       - name: Install WiX Toolset
         run: choco install wixtoolset --yes --no-progress
 
@@ -63,6 +90,33 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'WiX candle failed for harvested application files.' }
           & "$wixBin\light.exe" -nologo -sice:ICE38 -sice:ICE64 -ext WixUIExtension -out $msiPath "$PWD\build\ThreatLens.wixobj" "$PWD\build\HarvestedFiles.wixobj"
           if ($LASTEXITCODE -ne 0) { throw 'WiX light failed.' }
+
+      - name: Sign MSI when a certificate is configured
+        shell: pwsh
+        env:
+          THREATLENS_SIGNING_PFX_BASE64: ${{ secrets.THREATLENS_SIGNING_PFX_BASE64 }}
+          THREATLENS_SIGNING_PFX_PASSWORD: ${{ secrets.THREATLENS_SIGNING_PFX_PASSWORD }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:THREATLENS_SIGNING_PFX_BASE64) -or
+              [string]::IsNullOrWhiteSpace($env:THREATLENS_SIGNING_PFX_PASSWORD)) {
+            Write-Host 'Code signing skipped: signing certificate secrets are not configured.'
+            exit 0
+          }
+          $productVersion = "${{ github.ref_name }}".TrimStart('v')
+          if ($productVersion -notmatch '^\d+\.\d+\.\d+(\.\d+)?$') { $productVersion = '1.0.0' }
+          $msiPath = "$PWD\dist\ThreatLens-$productVersion-x64.msi"
+          $pfxPath = Join-Path $env:RUNNER_TEMP 'threatlens-signing.pfx'
+          try {
+            [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:THREATLENS_SIGNING_PFX_BASE64))
+            $signTool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" |
+              Sort-Object FullName -Descending | Select-Object -First 1
+            if (-not $signTool) { throw 'Windows SDK signtool.exe was not found.' }
+            & $signTool.FullName sign /fd SHA256 /f $pfxPath /p $env:THREATLENS_SIGNING_PFX_PASSWORD /tr http://timestamp.digicert.com /td SHA256 $msiPath
+            if ($LASTEXITCODE -ne 0) { throw 'Authenticode signing failed for the MSI.' }
+          }
+          finally {
+            if (Test-Path $pfxPath) { Remove-Item -LiteralPath $pfxPath -Force }
+          }
 
       - name: Upload installer artifact
         uses: actions/upload-artifact@v4

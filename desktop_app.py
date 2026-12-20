@@ -34,7 +34,7 @@ GREEN = "#9bdd73"
 AMBER = "#f5bd63"
 RED = "#ff637d"
 VIOLET = "#8177f5"
-APP_VERSION = "1.0.1"
+APP_VERSION = "1.0.3"
 
 
 def _get_app_version():
@@ -158,6 +158,8 @@ class ThreatLensApp:
         self.update_button = ttk.Button(top, text="Check for updates", command=self.check_for_updates)
         self.update_button.pack(side="right", padx=(8, 0), anchor="center")
         ttk.Button(top, text="API key settings", command=self.open_settings).pack(side="right", anchor="center")
+        self.export_button = ttk.Button(top, text="Export report", command=self._show_export_menu)
+        self.export_button.pack(side="right", padx=(0, 8), anchor="center")
 
         self.layout = ttk.Frame(outer)
         self.layout.pack(fill="both", expand=True)
@@ -219,8 +221,6 @@ class ThreatLensApp:
         bottom.pack(fill="x", pady=(10, 0))
         ttk.Label(bottom, text="Intelligence supports investigation; validate findings against your environment.",
                   style="Muted.TLabel").pack(side="left")
-        self.export_button = ttk.Button(bottom, text="Export report", command=self.export_report, state="disabled")
-        self.export_button.pack(side="right")
         self.root.bind("<Configure>", self._responsive_layout)
 
     def _metric_card(self, parent, label, value, color):
@@ -282,6 +282,13 @@ class ThreatLensApp:
         chart_frame.pack(fill="x", pady=(0, 10))
         self.abuse_chart = tk.Canvas(chart_frame, height=176, bg=PANEL, highlightthickness=0)
         self.abuse_chart.pack(fill="x", expand=True, padx=8, pady=6)
+        self.abuseipdb_table = ttk.Treeview(frame, columns=("metric", "value"), show="headings", height=5)
+        self.abuseipdb_table.heading("metric", text="AbuseIPDB field")
+        self.abuseipdb_table.heading("value", text="Value")
+        self.abuseipdb_table.column("metric", width=190, stretch=False)
+        self.abuseipdb_table.column("value", width=480, stretch=True)
+        self.abuseipdb_table.pack(fill="x", pady=(0, 10))
+        self.abuseipdb_data = None
         self.abuse_chart.bind("<Configure>", lambda _event: self._draw_abuseipdb_chart())
 
         text = ScrolledText(frame, bg=PANEL, fg=FG, insertbackground=FG, relief="flat", wrap="word",
@@ -293,6 +300,9 @@ class ThreatLensApp:
 
     def _draw_abuseipdb_chart(self, abuseipdb=None):
         """Draw AbuseIPDB confidence and report count on independent scales."""
+        if abuseipdb is not None:
+            self.abuseipdb_data = abuseipdb
+        abuseipdb = self.abuseipdb_data
         canvas = getattr(self, "abuse_chart", None)
         if canvas is None or not canvas.winfo_exists():
             return
@@ -306,7 +316,7 @@ class ThreatLensApp:
         canvas.create_text(16, 16, text="ABUSEIPDB REPUTATION", anchor="nw", fill=FG,
                            font=("Segoe UI", 9, "bold"))
         if not abuseipdb or abuseipdb.get("error"):
-            message = "Run an IP investigation to see AbuseIPDB data."
+            message = "AbuseIPDB is available for IP investigations; configure its API key in API key settings."
             if abuseipdb and abuseipdb.get("error"):
                 message = f"AbuseIPDB data unavailable · {abuseipdb['error']}"
             canvas.create_text(16, 83, text=message, anchor="w", fill=MUTED,
@@ -385,7 +395,6 @@ class ThreatLensApp:
             target = str(ipaddress.ip_address(target))
 
         self.analyze_button.configure(state="disabled")
-        self.export_button.configure(state="disabled")
         self.status.set(f"Investigating {target} across configured sources…")
         threading.Thread(target=self._investigate_worker,
                          args=(target, self.scan_ports.get()), daemon=True).start()
@@ -409,7 +418,6 @@ class ThreatLensApp:
     def display_result(self, data):
         self.last_result = data
         self.analyze_button.configure(state="normal")
-        self.export_button.configure(state="normal")
         risk = data.get("risk") or {}
         score = risk.get("score", 0)
         classification = risk.get("classification", "UNKNOWN")
@@ -451,6 +459,21 @@ class ThreatLensApp:
                              f"   Tier {item.get('tier', '—')} · {item.get('interpretation', '')}", ""])
         self._put_text(self.evidence_text, "\n".join(evidence))
         self._draw_abuseipdb_chart(data.get("abuseipdb"))
+        for row in self.abuseipdb_table.get_children():
+            self.abuseipdb_table.delete(row)
+        abuse = data.get("abuseipdb") or {}
+        if data.get("target_type") != "ip" and not abuse:
+            abuse = {"error": "AbuseIPDB checks IP addresses only; this domain was not queried."}
+        abuse_details = [
+            ("Indicator IP", abuse.get("ip") or data.get("target", "—")),
+            ("Distinct reporters", abuse.get("num_distinct_users", "—")),
+            ("Last reported", abuse.get("last_reported_at") or "—"),
+            ("ISP / domain", " / ".join(value for value in (abuse.get("isp"), abuse.get("domain")) if value) or "—"),
+            ("Country / usage", " / ".join(value for value in (abuse.get("country_code"), abuse.get("usage_type")) if value) or "—"),
+            ("Lookup status", abuse.get("error") or str(abuse.get("status", "—"))),
+        ]
+        for metric, value in abuse_details:
+            self.abuseipdb_table.insert("", "end", values=(metric, value))
 
         for row in self.sources_tree.get_children():
             self.sources_tree.delete(row)
@@ -479,17 +502,29 @@ class ThreatLensApp:
             profile.extend(["", "Sources not checked:", *[f"• {source}" for source in not_checked]])
         self._put_text(self.profile_text, "\n".join(profile))
 
-    def export_report(self):
+    def _show_export_menu(self):
+        menu = tk.Menu(self.root, tearoff=False, bg=PANEL_2, fg=FG,
+                       activebackground="#264054", activeforeground=FG)
+        menu.add_command(label="Word report (.docx)", command=lambda: self.export_report(".docx"))
+        menu.add_command(label="Text report (.txt)", command=lambda: self.export_report(".txt"))
+        menu.add_command(label="JSON data (.json)", command=lambda: self.export_report(".json"))
+        x = self.export_button.winfo_rootx()
+        y = self.export_button.winfo_rooty() + self.export_button.winfo_height()
+        menu.tk_popup(x, y)
+
+    def export_report(self, extension):
         if not self.last_result:
+            messagebox.showinfo("Nothing to export", "Run an investigation or show the demo before exporting a report.",
+                                parent=self.root)
             return
         target = str(self.last_result.get("target") or "investigation")
         safe_target = "".join(char if char.isalnum() or char in "._-" else "_" for char in target)
         path = filedialog.asksaveasfilename(parent=self.root, title="Export investigation",
-                                            defaultextension=".docx",
-                                            filetypes=[("Word report", "*.docx"),
-                                                       ("Text report", "*.txt"),
-                                                       ("JSON data", "*.json")],
-                                            initialfile=f"ThreatLens-{safe_target}")
+                                            defaultextension=extension,
+                                            filetypes={".docx": [("Word report", "*.docx")],
+                                                       ".txt": [("Text report", "*.txt")],
+                                                       ".json": [("JSON data", "*.json")]}[extension],
+                                            initialfile=f"ThreatLens-{safe_target}{extension}")
         if not path:
             return
         try:

@@ -85,7 +85,7 @@ Launch `ThreatLens` from the Start Menu after installing the MSI. It opens as a 
 
 ### Windows MSI
 
-The GitHub Actions workflow at `.github/workflows/build-msi.yml` builds a per-user x64 MSI on Windows. Run it from **Actions → Build Windows MSI → Run workflow** to download the MSI artifact, or push a `v*` tag to build and attach the MSI to a GitHub release. The installer bundles the desktop app and Python dependencies, installs a Start Menu shortcut, and does not require Python or a browser on the target PC. Test the generated MSI in the Windows VM before distributing it.
+The GitHub Actions workflow at `.github/workflows/build-msi.yml` builds a per-user x64 MSI on Windows. The installer displays the end user license agreement from `installer/Eula.rtf`. Run the workflow from **Actions → Build Windows MSI → Run workflow** to download the MSI artifact, or push a `v*` tag to build and attach the MSI to a GitHub release. The installer bundles the desktop app and Python dependencies, installs a Start Menu shortcut, and does not require Python or a browser on the target PC. Builds are unsigned unless the repository has the `THREATLENS_SIGNING_PFX_BASE64` and `THREATLENS_SIGNING_PFX_PASSWORD` Actions secrets configured with a trusted Authenticode certificate. When configured, the workflow signs both `ThreatLens.exe` and the MSI. Signing provides publisher and integrity information but does not guarantee that every antivirus engine will accept a new build; submit a specific detection as a false positive to the relevant vendor. Test the generated MSI in the Windows VM before distributing it.
 
 | Feature | Description |
 |---------|-------------|
