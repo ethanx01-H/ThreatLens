@@ -27,6 +27,19 @@ _TOOL_DIR = _os.path.dirname(_os.path.abspath(__file__))
 _LOGO = _os.path.join(_TOOL_DIR, "ThreatLens.png")
 
 
+def _reportable_source_status(status):
+    """Only show source outcomes that represent a completed lookup."""
+    return str(status or "").upper() in {"SUCCESS", "NOT_FOUND"}
+
+
+def _reportable_source_data(data):
+    """Hide unconfigured, unauthorized, and otherwise failed source lookups."""
+    if not data or data.get("error"):
+        return False
+    status = data.get("status")
+    return not status or _reportable_source_status(status)
+
+
 # Country code -> full name mapping (common codes in threat intel)
 _COUNTRY_NAMES = {
     "AF": "Afghanistan", "AL": "Albania", "DZ": "Algeria", "AD": "Andorra",
@@ -402,15 +415,15 @@ def generate_report(
         pc = otx.get("pulse_count", 0)
         ti_rows.append(("AlienVault OTX", "MATCH" if pc > 0 else "NO MATCH",
                         f"{pc} pulse(s)", f"Malware: {otx.get('malware_count', 0)}, URLs: {otx.get('url_count', 0)}"))
-    else:
-        ti_rows.append(("AlienVault OTX", otx.get("status", "NOT RUN") if otx else "NOT RUN", "-", ""))
+    elif _reportable_source_data(otx):
+        ti_rows.append(("AlienVault OTX", otx.get("status", "SUCCESS"), "-", ""))
 
     if abuseipdb and not abuseipdb.get("error"):
         acs = abuseipdb.get("abuse_confidence_score", 0)
         ti_rows.append(("AbuseIPDB", "MATCH" if acs > 0 else "NO MATCH",
                         f"{acs}%", f"Reports: {abuseipdb.get('total_reports', 0)}"))
-    else:
-        ti_rows.append(("AbuseIPDB", abuseipdb.get("status", "NOT RUN") if abuseipdb else "NOT RUN", "-", ""))
+    elif _reportable_source_data(abuseipdb):
+        ti_rows.append(("AbuseIPDB", abuseipdb.get("status", "SUCCESS"), "-", ""))
 
     if vt and not vt.get("error"):
         mal = vt.get("malicious", 0)
@@ -419,30 +432,30 @@ def generate_report(
         status_vt = "MATCH" if mal > 0 else ("SUSPICIOUS" if sus > 0 else "NO MATCH")
         ti_rows.append(("VirusTotal", status_vt,
                         f"{mal}/{total_vt} detections", f"Undetected: {vt.get('undetected', 0)}"))
-    else:
-        ti_rows.append(("VirusTotal", vt.get("status", "NOT RUN") if vt else "NOT RUN", "-", ""))
+    elif _reportable_source_data(vt):
+        ti_rows.append(("VirusTotal", vt.get("status", "SUCCESS"), "-", ""))
 
     if shodan and not shodan.get("error"):
         ports = shodan.get("ports", [])
         vulns = shodan.get("vulns", [])
         ti_rows.append(("Shodan", "MATCH" if ports else "NO MATCH",
                         f"{len(ports)} port(s)", f"CVEs: {len(vulns)}"))
-    else:
-        ti_rows.append(("Shodan", shodan.get("status", "NOT RUN") if shodan else "NOT RUN", "-", ""))
+    elif _reportable_source_data(shodan):
+        ti_rows.append(("Shodan", shodan.get("status", "SUCCESS"), "-", ""))
 
     if threatfox and not threatfox.get("error"):
         ioc_count = threatfox.get("ioc_count", 0)
         ti_rows.append(("ThreatFox", "MATCH" if ioc_count > 0 else "NO MATCH",
                         f"{ioc_count} IOC(s)", ""))
-    else:
-        ti_rows.append(("ThreatFox", threatfox.get("status", "NOT RUN") if threatfox else "NOT RUN", "-", ""))
+    elif _reportable_source_data(threatfox):
+        ti_rows.append(("ThreatFox", threatfox.get("status", "SUCCESS"), "-", ""))
 
     if urlhaus and not urlhaus.get("error"):
         is_listed = urlhaus.get("is_listed", False)
         ti_rows.append(("URLhaus", "MATCH" if is_listed else "NO MATCH",
                         f"URLs: {urlhaus.get('url_count', 0)}", f"Threat: {urlhaus.get('threat', 'N/A')}"))
-    else:
-        ti_rows.append(("URLhaus", urlhaus.get("status", "NOT RUN") if urlhaus else "NOT RUN", "-", ""))
+    elif _reportable_source_data(urlhaus):
+        ti_rows.append(("URLhaus", urlhaus.get("status", "SUCCESS"), "-", ""))
 
     coverage = risk_assessment.get("coverage", {})
     if coverage:
@@ -851,7 +864,6 @@ def generate_txt_report(
     sec("1. EXECUTIVE SUMMARY")
 
     signals = risk.get("signals", [])
-    not_checked = risk.get("not_checked_sources", [])
     is_good = risk.get("is_known_good", False)
 
     if is_good:
@@ -864,49 +876,22 @@ def generate_txt_report(
     kv("Signals Detected", str(risk.get("signal_count", 0)))
     kv("Known-Good Context", "MATCH (context only)" if is_good else "No match")
 
-    if not_checked:
-        ln()
-        ln(f"  WARNING: The following sources were NOT checked:")
-        ln(f"  {', '.join(not_checked)}")
-        ln(f"  Assessment may be incomplete.")
-
     # ─── 2. Source Verification ────────────────────────────────
-    sec("2. SOURCE VERIFICATION")
     source_statuses = risk.get("source_statuses", {})
-    if source_statuses:
-        for src, status in source_statuses.items():
-            if status == "SUCCESS":
-                marker = "[OK]"
-            elif status == "NOT_FOUND":
-                marker = "[OK]"  # Successfully queried, just no results
-            elif status == "NO_API_KEY":
-                marker = "[!!]"
-            elif status == "RATE_LIMITED":
-                marker = "[!!]"
-            elif status == "TIMEOUT":
-                marker = "[!!]"
-            elif status == "UNAUTHORIZED":
-                marker = "[!!]"
-            elif status == "FORBIDDEN":
-                marker = "[!!]"
-            elif status == "SERVER_ERROR":
-                marker = "[!!]"
-            elif status == "NETWORK_ERROR":
-                marker = "[!!]"
-            else:
-                marker = "[!!]"
-            ln(f"  {marker} {src:<16s} {status}")
-    else:
-        # Fallback: infer from data
-        for name, data in [("IPInfo", ipinfo), ("OTX", otx), ("AbuseIPDB", abuseipdb),
-                           ("VirusTotal", vt), ("Shodan", shodan),
-                           ("ThreatFox", threatfox), ("URLhaus", urlhaus)]:
-            if data is None:
-                ln(f"  [!!] {name:<16s} NOT RUN")
-            elif data.get("error"):
-                ln(f"  [!!] {name:<16s} ERROR")
-            else:
-                ln(f"  [OK] {name:<16s} SUCCESS")
+    reportable_statuses = [(src, status) for src, status in source_statuses.items()
+                           if _reportable_source_status(status)]
+    if not reportable_statuses:
+        reportable_statuses = [
+            (name, data.get("status", "SUCCESS"))
+            for name, data in [("IPInfo", ipinfo), ("OTX", otx), ("AbuseIPDB", abuseipdb),
+                               ("VirusTotal", vt), ("Shodan", shodan),
+                               ("ThreatFox", threatfox), ("URLhaus", urlhaus)]
+            if _reportable_source_data(data)
+        ]
+    if reportable_statuses:
+        sec("2. SOURCE VERIFICATION")
+        for src, status in reportable_statuses:
+            ln(f"  [OK] {src:<16s} {status}")
 
     # Coverage summary
     coverage = risk.get("coverage", {})
@@ -990,12 +975,6 @@ def generate_txt_report(
             for m in otx["malware_samples"][:5]:
                 ln(f"      - {m.get('malware_name', 'Unknown')} (AV: {m.get('av_name', 'N/A')})")
         ln()
-    elif otx and otx.get("error"):
-        ln(f"  AlienVault OTX: Status: ERROR - {otx.get('error', '')}")
-        ln()
-    else:
-        ln(f"  AlienVault OTX: Status: NOT RUN")
-        ln()
 
     # AbuseIPDB
     if abuseipdb and not abuseipdb.get("error"):
@@ -1006,12 +985,6 @@ def generate_txt_report(
         ln(f"    Distinct Users:   {abuseipdb.get('num_distinct_users', 0)}")
         ln(f"    Last Reported:    {abuseipdb.get('last_reported_at', 'N/A') or 'N/A'}")
         ln(f"    Usage Type:       {abuseipdb.get('usage_type', 'N/A')}")
-        ln()
-    elif abuseipdb and abuseipdb.get("error"):
-        ln(f"  AbuseIPDB: Status: ERROR - {abuseipdb.get('error', '')}")
-        ln()
-    else:
-        ln(f"  AbuseIPDB: Status: NOT RUN")
         ln()
 
     # VirusTotal
@@ -1029,12 +1002,6 @@ def generate_txt_report(
         ln(f"    Undetected:       {vt.get('undetected', 0)}")
         ln(f"    Reputation:       {vt.get('reputation', 'N/A')}")
         ln()
-    elif vt and vt.get("error"):
-        ln(f"  VirusTotal: Status: ERROR - {vt.get('error', '')}")
-        ln()
-    else:
-        ln(f"  VirusTotal: Status: NOT RUN")
-        ln()
 
     # Shodan
     if shodan and not shodan.get("error"):
@@ -1046,12 +1013,6 @@ def generate_txt_report(
         ln(f"    Known CVEs:       {len(shodan.get('vulns', []))}")
         if shodan.get("vulns"):
             ln(f"    CVE List:         {', '.join(shodan['vulns'][:10])}")
-        ln()
-    elif shodan and shodan.get("error"):
-        ln(f"  Shodan: Status: ERROR - {shodan.get('error', '')}")
-        ln()
-    else:
-        ln(f"  Shodan: Status: NOT RUN")
         ln()
 
     # ThreatFox
@@ -1069,12 +1030,6 @@ def generate_txt_report(
             ln(f"    Status:           NO MATCH")
             ln(f"    IOC Associations: 0")
         ln()
-    elif threatfox and threatfox.get("error"):
-        ln(f"  ThreatFox: Status: ERROR - {threatfox.get('error', '')}")
-        ln()
-    else:
-        ln(f"  ThreatFox: Status: NOT RUN")
-        ln()
 
     # URLhaus
     if urlhaus and not urlhaus.get("error"):
@@ -1089,12 +1044,6 @@ def generate_txt_report(
             ln(f"  URLhaus:")
             ln(f"    Status:           NO MATCH")
             ln(f"    Listed:           No")
-        ln()
-    elif urlhaus and urlhaus.get("error"):
-        ln(f"  URLhaus: Status: ERROR - {urlhaus.get('error', '')}")
-        ln()
-    else:
-        ln(f"  URLhaus: Status: NOT RUN")
         ln()
 
     # ─── 7. Network Reconnaissance ─────────────────────────────
@@ -1339,11 +1288,12 @@ def generate_bulk_txt_report(results_list: list, output_path: str) -> str:
 
         # Source verification
         source_statuses = risk.get("source_statuses", {})
-        if source_statuses:
+        reportable_statuses = [(src, status) for src, status in source_statuses.items()
+                               if _reportable_source_status(status)]
+        if reportable_statuses:
             ln("  Source Verification:")
-            for src, status in source_statuses.items():
-                marker = "+" if status == "CHECKED" else "x"
-                ln(f"    [{marker}] {src:<16s} {status}")
+            for src, status in reportable_statuses:
+                ln(f"    [OK] {src:<16s} {status}")
             ln()
 
         # IP profile
@@ -1370,11 +1320,6 @@ def generate_bulk_txt_report(results_list: list, output_path: str) -> str:
             ln("  Mitigations:")
             for m in risk["mitigations"]:
                 ln(f"    * {m}")
-            ln()
-
-        not_checked = risk.get("not_checked_sources", [])
-        if not_checked:
-            ln(f"  NOT CHECKED: {', '.join(not_checked)}")
             ln()
 
     # Combined IOC Table
@@ -1513,11 +1458,6 @@ def generate_bulk_docx_report(results_list: list, output_path: str) -> str:
                 if interp:
                     _add_styled_paragraph(doc, f"  {interp}", size=Pt(8),
                                           color=RGBColor(0x99, 0x99, 0x99))
-
-        not_checked = risk.get("not_checked_sources", [])
-        if not_checked:
-            _add_styled_paragraph(doc, f"NOT CHECKED: {', '.join(not_checked)}",
-                                  size=Pt(9), color=RGBColor(0xE6, 0x7E, 0x22))
 
         actions = risk.get("recommended_actions", [])
         if actions:

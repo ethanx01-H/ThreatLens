@@ -35,7 +35,7 @@ GREEN = "#9bdd73"
 AMBER = "#f5bd63"
 RED = "#ff637d"
 VIOLET = "#8177f5"
-APP_VERSION = "1.0.8"
+APP_VERSION = "1.0.9"
 
 
 def _get_app_version():
