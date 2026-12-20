@@ -34,7 +34,7 @@ GREEN = "#9bdd73"
 AMBER = "#f5bd63"
 RED = "#ff637d"
 VIOLET = "#8177f5"
-APP_VERSION = "1.0.3"
+APP_VERSION = "1.0.4"
 
 
 def _get_app_version():
@@ -285,9 +285,14 @@ class ThreatLensApp:
         self.abuseipdb_table = ttk.Treeview(frame, columns=("metric", "value"), show="headings", height=5)
         self.abuseipdb_table.heading("metric", text="AbuseIPDB field")
         self.abuseipdb_table.heading("value", text="Value")
-        self.abuseipdb_table.column("metric", width=190, stretch=False)
-        self.abuseipdb_table.column("value", width=480, stretch=True)
+        self.abuseipdb_table.column("metric", width=190, minwidth=100, stretch=False)
+        self.abuseipdb_table.column("value", width=480, minwidth=150, stretch=False)
+        self.abuseipdb_xscroll = ttk.Scrollbar(frame, orient="horizontal",
+                                               command=self.abuseipdb_table.xview)
+        self.abuseipdb_table.configure(xscrollcommand=self.abuseipdb_xscroll.set)
         self.abuseipdb_table.pack(fill="x", pady=(0, 10))
+        self.abuseipdb_xscroll.pack(fill="x", pady=(0, 8))
+        self.abuseipdb_table.bind("<Configure>", self._resize_abuseipdb_table)
         self.abuseipdb_data = None
         self.abuse_chart.bind("<Configure>", lambda _event: self._draw_abuseipdb_chart())
 
@@ -297,6 +302,16 @@ class ThreatLensApp:
         self.tabs.add(frame, text="Threat evidence")
         self._draw_abuseipdb_chart()
         return text
+
+    def _resize_abuseipdb_table(self, event):
+        """Keep table columns proportional to the available evidence pane width."""
+        if event.widget is not self.abuseipdb_table:
+            return
+        available = max(250, event.width - 4)
+        metric_width = max(100, min(220, int(available * 0.34)))
+        value_width = max(150, available - metric_width)
+        self.abuseipdb_table.column("metric", width=metric_width)
+        self.abuseipdb_table.column("value", width=value_width)
 
     def _draw_abuseipdb_chart(self, abuseipdb=None):
         """Draw AbuseIPDB confidence and report count on independent scales."""
